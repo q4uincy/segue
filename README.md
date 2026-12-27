@@ -47,6 +47,10 @@ Try `queue 5 upbeat late-night coding tracks`, `skip`, `pause`, `resume` or `qui
 
 Linux binaries need ALSA and OpenSSL 3 (`libasound2`, `libssl3`). The binaries are unsigned, so macOS and Windows may block the first launch.
 
+## Tray app
+
+Run `segue` (or double-click it). It lives in the tray with no taskbar entry; click the icon or press **Ctrl+Alt+S**. Right-click for playback, game mode and **Start with Windows**. Errors go to `.segue/segue.log`. Run `segue chat` for the terminal prompt. The gear button has 12 themes and 70+ fonts (web fonts load from Google Fonts). Log in once with `segue sync` first.
+
 ## Game mode
 
 Segue switches game mode on when `VALORANT-Win64-Shipping.exe` starts and off when it closes. It only reads the process list and never touches the game.

@@ -60,7 +60,12 @@ impl Ollama {
         };
         for args in targets {
             // Fails harmlessly when that process is not running.
-            let _ = Command::new(tool).args(*args).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            let mut cmd = Command::new(tool);
+            cmd.args(*args).stdout(Stdio::null()).stderr(Stdio::null());
+            // Without this, a console window would flash over the game.
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+            let _ = cmd.status();
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
         anyhow::ensure!(!self.running().await, "Ollama is still running; close it manually (tagger stays off)");

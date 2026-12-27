@@ -1,0 +1,146 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+:root{color-scheme:dark;--h:150;--e:cubic-bezier(.2,.9,.25,1.15);--a:hsl(var(--h) 75% 58%);--bg:#0d0f13;--fg:#f2f4f7;--mut:#9ca5b1;--on:#07120c;--font:"Segoe UI Variable"}
+*{box-sizing:border-box;margin:0;padding:0}
+body{height:100vh;overflow:hidden;background:transparent;color:var(--fg);font:13px var(--font),"Segoe UI",system-ui,sans-serif;user-select:none}
+main{position:relative;height:100%;display:flex;flex-direction:column;gap:12px;padding:16px;overflow:hidden;border-radius:20px;background:var(--bg);border:1px solid color-mix(in srgb,var(--fg) 12%,transparent);transition:transform .18s,opacity .18s;transform:translateY(40px) scale(.94);opacity:0}
+main.in{transform:none;opacity:1;transition:transform .45s var(--e),opacity .25s}
+.blob{position:absolute;width:280px;height:280px;border-radius:50%;filter:blur(60px);opacity:.3;background:var(--a);top:-80px;left:-60px;animation:float 8s ease-in-out infinite alternate;transition:background 1s;pointer-events:none}
+.blob+.blob{top:auto;left:auto;bottom:-110px;right:-90px;background:hsl(calc(var(--h) + 80) 70% 50%);animation-delay:-4s}
+main>:not(.blob){position:relative}
+button,input{font:inherit;color:inherit;border:1px solid color-mix(in srgb,var(--fg) 10%,transparent);background:color-mix(in srgb,var(--fg) 6%,transparent);outline:none}
+button{cursor:pointer;border-radius:12px;overflow:hidden;position:relative;transition:transform .25s var(--e),background .2s,box-shadow .25s}
+button:hover{background:color-mix(in srgb,var(--fg) 12%,transparent);transform:translateY(-2px)}
+button:active{transform:scale(.9)}
+.ripple{position:absolute;width:20px;height:20px;margin:-10px;border-radius:50%;background:#fff6;pointer-events:none;animation:ripple .6s ease-out forwards}
+input{width:100%;padding:12px 14px;font-size:14px;border-radius:14px;transition:.25s}
+input:focus{border-color:var(--a);box-shadow:0 0 0 4px color-mix(in srgb,var(--a) 16%,transparent)}
+.busy input{animation:glow .8s ease-in-out infinite alternate}
+.disc{width:150px;height:150px;margin:4px auto 0;border-radius:50%;display:grid;place-items:center;flex:none;background:repeating-radial-gradient(#181a1f 0 3px,#0b0c0f 3px 6px);box-shadow:0 12px 40px color-mix(in srgb,var(--a) 45%,transparent);animation:spin 5s linear infinite paused;transition:box-shadow 1s}
+.disc::after{content:"♪";width:62px;height:62px;border-radius:50%;display:grid;place-items:center;font-size:26px;background:conic-gradient(var(--a),hsl(calc(var(--h) + 90) 75% 55%),var(--a))}
+.playing .disc{animation-play-state:running}
+.bars{display:flex;gap:3px;height:22px;justify-content:center;align-items:flex-end}
+.bars i{width:4px;height:100%;border-radius:2px;background:var(--a);transform-origin:bottom;transform:scaleY(.12);transition:transform .3s}
+.playing .bars i{animation:eq .5s ease-in-out infinite alternate}
+h1,#artist,li{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center;flex:none}
+h1{font-size:18px}#artist,#msg,li{color:var(--mut)}
+.swap{animation:rise .45s var(--e)}
+.row{display:flex;gap:8px}.row>*{flex:1;padding:9px 0}
+#toggle{background:var(--a);color:var(--on);font-size:16px}
+.seg button.on{background:var(--a);color:var(--on);box-shadow:0 4px 18px color-mix(in srgb,var(--a) 45%,transparent)}
+.list{flex:1;overflow:auto;min-height:0}
+#msg{text-align:center;margin-bottom:4px}
+ul{list-style:none}li{text-align:left;padding:6px 8px;border-radius:8px;animation:rise .4s var(--e) backwards;transition:background .2s,padding .25s}
+li:hover{background:color-mix(in srgb,var(--fg) 8%,transparent);padding-left:16px;color:var(--fg)}
+.top{display:flex;gap:8px}.top button{width:44px;flex:none;font-size:18px}
+#gear:hover{transform:rotate(90deg)}
+main>#sheet{position:absolute;inset:0;z-index:5;background:var(--bg);padding:16px;display:flex;flex-direction:column;gap:10px;transform:translateY(105%);visibility:hidden;transition:transform .4s var(--e),visibility .4s}
+main>#sheet.open{transform:none;visibility:visible}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;flex:none}
+.grid button{height:46px;font-size:11px;border-width:2px}.grid button.on,#fonts button.on{border-color:var(--a)}
+#fonts{flex:1;overflow:auto;display:flex;flex-direction:column;gap:6px;min-height:0}
+#fonts button{flex:none;padding:9px 12px;text-align:left;font-size:15px}
+@keyframes rise{from{opacity:0;transform:translateY(14px)}}
+@keyframes float{to{transform:translate(70px,60px) scale(1.25)}}
+@keyframes spin{to{transform:rotate(1turn)}}
+@keyframes eq{to{transform:scaleY(1)}}
+@keyframes glow{to{box-shadow:0 0 22px color-mix(in srgb,var(--a) 55%,transparent)}}
+@keyframes ripple{to{transform:scale(12);opacity:0}}
+</style>
+<main id="app">
+<div class="blob"></div><div class="blob"></div>
+<div class="top"><input id="q" placeholder="What do you want to hear?" autocomplete="off" spellcheck="false"><button id="gear" title="Themes and fonts">⚙</button></div>
+<div class="disc"></div>
+<div class="bars" id="bars"></div>
+<div><h1 id="title">Nothing playing</h1><div id="artist">Ask for something</div></div>
+<div class="row"><button id="toggle">⏸</button><button data-c="skip">⏭</button><button data-c="clear queue">Clear</button></div>
+<div class="row"><button data-c="play 5 focus songs">Focus</button><button data-c="play 5 chill songs">Chill</button><button data-c="play 5 workout songs">Workout</button><button data-c="play 5 late-night songs">Night</button></div>
+<div class="row seg"><button data-g="off">Normal</button><button data-g="music">Game + music</button><button data-g="full">Silent</button></div>
+<div class="list"><div id="msg"></div><ul id="queue"></ul></div>
+<div id="sheet"><div class="top"><h1 style="flex:1">Appearance</h1><button id="done">✕</button></div>
+<div class="grid" id="themes"></div><input id="find" placeholder="Search fonts" autocomplete="off"><div id="fonts"></div></div>
+</main>
+<script>
+const {invoke}=window.__TAURI__.core,$=id=>document.getElementById(id),q=$('q'),app=$('app');
+let busy=false,paused=false,shown='';
+const ask=input=>invoke('ask',{input});
+for(let i=0;i<28;i++){const b=document.createElement('i');b.style.animationDelay=-Math.random()+'s';b.style.animationDuration=.3+Math.random()*.4+'s';$('bars').append(b)}
+function swap(el,text){if(el.textContent===text)return;el.textContent=text;el.classList.remove('swap');void el.offsetWidth;el.classList.add('swap')}
+async function refresh(){
+  const mode=await ask('game status').catch(()=>'off');
+  document.querySelectorAll('[data-g]').forEach(b=>b.classList.toggle('on',b.dataset.g===mode));
+  const text=await ask('show queue').catch(()=>null);
+  if(text===null)return;
+  const [first,,...rest]=text.split('\n'),track=first.startsWith('Now playing: ')?first.slice(13):'';
+  app.classList.toggle('playing',!!track&&!paused);
+  if(text===shown)return;
+  shown=text;
+  const cut=track.lastIndexOf(' - ');
+  swap($('title'),cut>0?track.slice(0,cut):track||'Nothing playing');
+  swap($('artist'),cut>0?track.slice(cut+3):'Ask for something');
+  if(track)document.documentElement.style.setProperty('--h',[...track].reduce((h,c)=>(h*31+c.charCodeAt(0))%360,7));
+  $('queue').replaceChildren(...rest.map((l,i)=>{const li=document.createElement('li');li.textContent=l.trim();li.style.animationDelay=i*45+'ms';return li}));
+}
+async function send(...inputs){
+  if(busy)return;
+  busy=true;app.classList.add('busy');swap($('msg'),'Thinking…');
+  try{
+    let reply='';
+    for(const input of inputs){
+      reply=await ask(input);
+      if(input==='pause')paused=true;else if(input==='resume'||input.startsWith('play '))paused=false;
+    }
+    swap($('msg'),reply.split('\n')[0]);q.value='';
+  }catch(e){swap($('msg'),String(e))}
+  $('toggle').textContent=paused?'▶':'⏸';
+  await refresh();
+  busy=false;app.classList.remove('busy');
+}
+document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>send(b.dataset.c));
+document.querySelectorAll('[data-g]').forEach(b=>b.onclick=()=>{const m=b.dataset.g;m==='off'?send('game off'):send('game off',m==='music'?'game music':'game on')});
+$('toggle').onclick=()=>send(paused?'resume':'pause');
+addEventListener('pointerdown',e=>{const b=e.target.closest('button');if(!b)return;const r=b.getBoundingClientRect(),s=document.createElement('span');s.className='ripple';s.style.left=e.clientX-r.left+'px';s.style.top=e.clientY-r.top+'px';b.append(s);setTimeout(()=>s.remove(),600)});
+let closing;
+function leave(){app.classList.remove('in');closing=setTimeout(()=>invoke('hide'),180)}
+function enter(){clearTimeout(closing);app.classList.add('in');q.focus();if(!busy)refresh()}
+addEventListener('blur',leave);addEventListener('focus',enter);
+// name: background, text, muted, accent (no accent = follows the song), text on accent
+const themes={Song:['#0d0f13','#f2f4f7','#9ca5b1'],Midnight:['#0a0e1f','#e6eaff','#8d96c2','#6c8cff','#050816'],Valorant:['#0f1923','#ece8e1','#97a0a8','#ff4655','#fff'],Spotify:['#121212','#fff','#b3b3b3','#1ed760','#000'],
+Dracula:['#282a36','#f8f8f2','#a7abc4','#bd93f9','#1e1f29'],Nord:['#2e3440','#eceff4','#a9b3c6','#88c0d0','#1d2129'],Sakura:['#fff1f5','#4a2533','#96687a','#e8578b','#fff'],Light:['#f7f8fa','#171a1f','#636b76','#2563eb','#fff'],
+Sunset:['#1d1020','#ffeee6','#c59aa5','#ff8a4c','#2a0f05'],Matrix:['#020703','#b8ffc4','#5fa86c','#00ff66','#001a08'],Mocha:['#1e1a17','#f1e6da','#ab9c8c','#d9a066','#241708'],OLED:['#000','#fff','#8a8a8a','#fff','#000']};
+// Installed fonts are listed only if present; web fonts download from Google on first use.
+const local=['Segoe UI Variable','Segoe UI','Segoe Print','Segoe Script','Bahnschrift','Calibri','Cambria','Candara','Comic Sans MS','Consolas','Constantia','Corbel','Courier New','Ebrima','Franklin Gothic Medium','Gabriola','Georgia','Impact','Ink Free','Lucida Console','Lucida Sans Unicode','Malgun Gothic','Microsoft Sans Serif','MV Boli','Palatino Linotype','Sitka Text','Sylfaen','Tahoma','Times New Roman','Trebuchet MS','Verdana','Cascadia Code','Arial'];
+const web=['Inter','Poppins','Montserrat','Nunito','Outfit','Sora','Manrope','Rubik','Quicksand','Space Grotesk','DM Sans','Figtree','Lexend','Urbanist','Raleway','Oswald','Bebas Neue','Orbitron','Audiowide','Rajdhani','Chakra Petch','Press Start 2P','VT323','Silkscreen','JetBrains Mono','Fira Code','Space Mono','Playfair Display','Lora','Merriweather','Cormorant Garamond','Pacifico','Caveat','Dancing Script','Lobster','Permanent Marker','Shadows Into Light','Comfortaa','Fredoka','Righteous'];
+const pen=document.createElement('canvas').getContext('2d');
+const width=f=>{pen.font='40px '+f;return pen.measureText('mmmmwwwlli1234').width};
+const installed=f=>['monospace','serif'].some(b=>width(`"${f}",${b}`)!==width(b));
+const store=(k,v)=>{try{if(v===undefined)return localStorage.getItem(k);localStorage.setItem(k,v)}catch{return null}};
+const root=document.documentElement.style,mark=(box,name)=>[...$(box).children].forEach(b=>b.classList.toggle('on',b.dataset.n===name));
+function theme(name){
+  if(!themes[name])name='Song';
+  const [bg,fg,mut,a,on]=themes[name];
+  root.setProperty('--bg',bg);root.setProperty('--fg',fg);root.setProperty('--mut',mut);
+  a?root.setProperty('--a',a):root.removeProperty('--a');
+  on?root.setProperty('--on',on):root.removeProperty('--on');
+  store('theme',name);mark('themes',name);
+}
+function font(name){
+  if(web.includes(name)&&!document.querySelector(`link[data-f="${name}"]`)){
+    const l=document.createElement('link');l.rel='stylesheet';l.dataset.f=name;
+    l.href='https://fonts.googleapis.com/css2?display=swap&family='+name.replaceAll(' ','+');document.head.append(l);
+  }
+  root.setProperty('--font',`"${name}"`);store('font',name);mark('fonts',name);
+}
+const chip=(box,name,pick)=>{const b=document.createElement('button');b.textContent=b.dataset.n=name;b.onclick=()=>pick(name);$(box).append(b);return b};
+for(const [n,[bg,fg,,a]] of Object.entries(themes)){const b=chip('themes',n,theme);b.style.background=`linear-gradient(135deg,${bg} 62%,${a||'#46e394'} 62%)`;b.style.color=fg}
+for(const n of local.filter(installed))chip('fonts',n,font).style.fontFamily=`"${n}"`;
+for(const n of web)chip('fonts',n,font).append(' · web');
+theme(store('theme'));font(store('font')||'Segoe UI Variable');
+$('find').oninput=e=>[...$('fonts').children].forEach(b=>b.hidden=!b.dataset.n.toLowerCase().includes(e.target.value.toLowerCase()));
+$('gear').onclick=()=>$('sheet').classList.add('open');
+$('done').onclick=()=>$('sheet').classList.remove('open');
+addEventListener('keydown',e=>{if($('sheet').classList.contains('open')){if(e.key==='Escape')$('done').click();return}if(e.key==='Escape')leave();else if(e.key==='Enter'&&q.value.trim())send(q.value.trim())});
+setInterval(()=>{if(!busy&&document.hasFocus())refresh()},2500);
+enter();
+</script>

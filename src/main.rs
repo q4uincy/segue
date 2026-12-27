@@ -4,6 +4,8 @@ mod index;
 mod models;
 mod ollama;
 mod spotify;
+#[cfg(feature = "ui")]
+mod ui;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -37,40 +39,94 @@ enum Command {
     Import { file: PathBuf },
     /// Index your playlists (needs --features spotify)
     Sync,
+    /// Tray app (the default in UI builds)
+    Ui,
+    /// Terminal prompt
+    Chat,
 }
 
-// Built by hand so a future tray event loop can own the main thread (required on macOS).
+// Built by hand so the tray event loop can own the main thread.
 fn main() -> Result<()> {
-    tokio::runtime::Runtime::new()?.block_on(run())
+    let cli = Cli::parse();
+    let tray = cfg!(feature = "ui") && matches!(cli.command, None | Some(Command::Ui));
+    // Windows: hand over to a copy with no console, so nothing sits in the taskbar.
+    #[cfg(windows)]
+    if tray && std::env::var_os("SEGUE_CHILD").is_none() {
+        return detach(&cli.data_dir);
+    }
+    std::fs::create_dir_all(&cli.data_dir)?;
+    let lock = std::fs::File::create(cli.data_dir.join("tray.lock"))?;
+    if tray && lock.try_lock().is_err() {
+        println!("Segue is already running in the tray.");
+        return Ok(());
+    }
+    let _dir = std::path::absolute(&cli.data_dir)?;
+    let runtime = tokio::runtime::Runtime::new()?;
+    if let Some(_dj) = runtime.block_on(run(cli, tray))? {
+        #[cfg(feature = "ui")]
+        ui::run(_dj, _dir)?;
+    }
+    Ok(())
 }
 
-async fn run() -> Result<()> {
-    let cli = Cli::parse();
+#[cfg(windows)]
+fn detach(dir: &std::path::Path) -> Result<()> {
+    use std::os::windows::process::CommandExt;
+    std::fs::create_dir_all(dir)?;
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("segue.log"))?;
+    std::process::Command::new(std::env::current_exe()?)
+        .args(std::env::args_os().skip(1))
+        .env("SEGUE_CHILD", "1")
+        .stdin(std::process::Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log)
+        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .spawn()?;
+    Ok(())
+}
+
+async fn run(cli: Cli, tray: bool) -> Result<Option<dj::DjHandle>> {
     std::fs::create_dir_all(&cli.data_dir)?;
     let index = index::Index::open(&cli.data_dir.join("library.db"))?;
 
-    match cli.command {
+    match &cli.command {
         Some(Command::Import { file }) => {
-            let tracks: Vec<models::Track> = serde_json::from_slice(&std::fs::read(file)?)?;
+            let tracks: Vec<models::Track> = serde_json::from_slice(&std::fs::read(file.as_path())?)?;
             for t in &tracks {
                 index.upsert(t)?;
             }
             println!("imported {}", tracks.len());
-            return Ok(());
+            return Ok(None);
         }
         #[cfg(feature = "spotify")]
         Some(Command::Sync) => {
-            let session = spotify::connect(&cli.data_dir, cli.client_id).await?;
+            let session = spotify::connect(&cli.data_dir, cli.client_id.clone()).await?;
             println!("added {}", spotify::sync(&session, &index).await?);
-            return Ok(());
+            return Ok(None);
         }
         #[cfg(not(feature = "spotify"))]
         Some(Command::Sync) => anyhow::bail!("rebuild with --features spotify (client id: {:?})", cli.client_id),
-        None => {}
+        Some(Command::Ui) if !cfg!(feature = "ui") => anyhow::bail!("rebuild with --features ui"),
+        Some(Command::Ui) | Some(Command::Chat) | None => {}
     }
 
     #[cfg(feature = "spotify")]
-    let player = spotify::start(spotify::connect(&cli.data_dir, cli.client_id).await?, cli.data_dir.clone())?;
+    let player = {
+        // At Windows startup the network may not be up yet.
+        let mut tries = 0;
+        let session = loop {
+            match spotify::connect(&cli.data_dir, cli.client_id.clone()).await {
+                Ok(s) => break s,
+                Err(e) if tray && tries < 24 => {
+                    eprintln!("Spotify not reachable yet: {e:#}");
+                    tries += 1;
+                    tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        spotify::start(session, cli.data_dir.clone())?
+    };
     #[cfg(not(feature = "spotify"))]
     let player = spotify::start_stub();
 
@@ -80,7 +136,11 @@ async fn run() -> Result<()> {
     tokio::spawn(index::tag_worker(worker_db, llm.clone(), watching));
     let dj = dj::spawn(index, llm, player, busy);
     tokio::spawn(gamewatch::watch(dj.clone(), cli.auto_game, cli.game_process));
-    repl(dj).await
+    if tray {
+        return Ok(Some(dj));
+    }
+    repl(dj).await?;
+    Ok(None)
 }
 
 /// One front end among several: a tray or hotkey listener gets its own `DjHandle` clone.
