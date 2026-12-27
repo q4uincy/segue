@@ -1,6 +1,6 @@
 #[derive(Debug)]
 #[cfg_attr(not(feature = "spotify"), allow(dead_code))]
-pub enum Cmd { Play(Vec<String>), Queue(Vec<String>), Pause, Resume, Skip }
+pub enum Cmd { Play(Vec<String>), Queue(Vec<String>), Pause, Resume, Skip, Stop }
 
 #[cfg(not(feature = "spotify"))]
 pub fn start_stub() -> tokio::sync::mpsc::Sender<Cmd> {
@@ -104,6 +104,7 @@ mod real {
                         Some(Cmd::Pause) => { player.pause(); false }
                         Some(Cmd::Resume) => { player.play(); false }
                         Some(Cmd::Skip) => { player.stop(); true }
+                        Some(Cmd::Stop) => { queue.clear(); current = None; player.stop(); false }
                     },
                     Some(ev) = events.recv() => match ev {
                         // Ignore late events for a track that was already replaced.

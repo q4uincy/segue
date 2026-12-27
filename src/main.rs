@@ -77,7 +77,7 @@ async fn run() -> Result<()> {
 /// One front end among several: a tray or hotkey listener gets its own `DjHandle` clone.
 async fn repl(dj: dj::DjHandle) -> Result<()> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    println!("Type a request, or pause / resume / skip / quit.");
+    println!("Type a request, or pause / resume / skip / game on / game off / quit.");
     while let Some(line) = lines.next_line().await? {
         match line.trim() {
             "" => continue,

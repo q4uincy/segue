@@ -47,6 +47,10 @@ Try `queue 5 upbeat late-night coding tracks`, `skip`, `pause`, `resume` or `qui
 
 Linux binaries need ALSA and OpenSSL 3 (`libasound2`, `libssl3`). The binaries are unsigned, so macOS and Windows may block the first launch.
 
+## Game mode
+
+Type `game on` before playing: the music stops, the queue is cleared, the tagger pauses and **Ollama is closed** (for every app using it). Segue stays open and idle. Type `game off` to restart Ollama.
+
 ## Mood tagging
 
 While the DJ runs, it tags 8 tracks at a time and stops the batch when you send a request. Moods are the model's guess from title, artist, album and playlist name, not audio analysis.

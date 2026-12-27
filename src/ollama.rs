@@ -1,7 +1,7 @@
 use crate::models::{Plan, Track};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{process::{Command, Stdio}, time::Duration};
 
 const MOODS: [&str; 8] = ["focus", "late-night", "workout", "chill", "energetic", "happy", "melancholy", "romantic"];
 
@@ -45,6 +45,45 @@ impl Ollama {
         let mut seen = std::collections::HashSet::new();
         plan.tracks.retain(|&i| i < tracks.len() && seen.insert(i));
         Ok(plan)
+    }
+
+    async fn running(&self) -> bool {
+        self.http.get(format!("{}/api/version", self.url)).timeout(Duration::from_secs(1)).send().await.is_ok()
+    }
+
+    /// Closes every local Ollama process, including ones other apps are using.
+    pub async fn shutdown(&self) -> Result<()> {
+        // The Windows tray app goes first so it cannot restart the server.
+        let (tool, targets): (&str, &[&[&str]]) = if cfg!(windows) {
+            ("taskkill", &[&["/F", "/T", "/IM", "ollama app.exe"], &["/F", "/T", "/IM", "ollama.exe"]])
+        } else {
+            ("pkill", &[&["-ix", "ollama"]])
+        };
+        for args in targets {
+            // Fails harmlessly when that process is not running.
+            let _ = Command::new(tool).args(*args).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        anyhow::ensure!(!self.running().await, "Ollama is still running; close it manually (tagger stays off)");
+        Ok(())
+    }
+
+    pub async fn start(&self) -> Result<()> {
+        if self.running().await {
+            return Ok(());
+        }
+        let mut cmd = Command::new("ollama");
+        cmd.arg("serve").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
+        cmd.spawn().context("could not start `ollama serve`")?;
+        for _ in 0..20 {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if self.running().await {
+                return Ok(());
+            }
+        }
+        anyhow::bail!("Ollama did not start")
     }
 
     /// Returns (position in `tracks`, moods). Unanswered tracks are omitted.

@@ -19,23 +19,39 @@ impl DjHandle {
 
 pub fn spawn(index: Index, llm: Ollama, player: mpsc::Sender<Cmd>, busy: watch::Sender<bool>) -> DjHandle {
     let (tx, mut rx) = mpsc::channel::<(String, Reply)>(8);
-    let mut dj = Dj { index, llm, player };
+    let mut dj = Dj { index, llm, player, gaming: false };
     tokio::spawn(async move {
         while let Some((input, reply)) = rx.recv().await {
             busy.send_replace(true);
             let out = dj.handle(input.trim()).await;
-            busy.send_replace(false);
+            // Staying "busy" keeps the tagger parked for as long as game mode is on.
+            busy.send_replace(dj.gaming);
             let _ = reply.send(out);
         }
     });
     DjHandle(tx)
 }
 
-struct Dj { index: Index, llm: Ollama, player: mpsc::Sender<Cmd> }
+struct Dj { index: Index, llm: Ollama, player: mpsc::Sender<Cmd>, gaming: bool }
 
 impl Dj {
     // `&mut self` keeps this future Send: the SQLite connection is Send, not Sync.
     async fn handle(&mut self, input: &str) -> Result<String> {
+        match input {
+            "game on" => {
+                self.gaming = true;
+                self.player.send(Cmd::Stop).await.ok().context("player stopped")?;
+                self.llm.shutdown().await?;
+                return Ok("game mode on: music, tagger and Ollama are stopped".into());
+            }
+            "game off" => {
+                self.llm.start().await?;
+                self.gaming = false;
+                return Ok("game mode off".into());
+            }
+            _ if self.gaming => return Ok("game mode is on; type `game off` first".into()),
+            _ => {}
+        }
         let (cmd, text) = match input {
             "pause" => (Cmd::Pause, "paused".to_string()),
             "resume" => (Cmd::Resume, "resumed".to_string()),
