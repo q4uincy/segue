@@ -1,12 +1,21 @@
 #[derive(Debug)]
 #[cfg_attr(not(feature = "spotify"), allow(dead_code))]
-pub enum Cmd { Play(Vec<String>), Queue(Vec<String>), Pause, Resume, Skip, Stop }
+pub enum Cmd { Play(Vec<String>), Queue(Vec<String>), Pause, Resume, Skip, Stop, Clear, Status(tokio::sync::oneshot::Sender<(Option<String>, Vec<String>)>) }
 
 #[cfg(not(feature = "spotify"))]
 pub fn start_stub() -> tokio::sync::mpsc::Sender<Cmd> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(16);
     tokio::spawn(async move {
+        let mut q: Vec<String> = Vec::new();
         while let Some(c) = rx.recv().await {
+            match c {
+                Cmd::Status(r) => { let _ = r.send((q.first().cloned(), q.iter().skip(1).cloned().collect())); continue; }
+                Cmd::Play(ref u) => q = u.clone(),
+                Cmd::Queue(ref u) => q.extend(u.clone()),
+                Cmd::Clear => q.truncate(1),
+                Cmd::Stop => q.clear(),
+                _ => {}
+            }
             println!("[stub player] {c:?}");
         }
     });
@@ -57,37 +66,85 @@ mod real {
         let raw = session.spclient().get_rootlist(0, Some(500)).await?;
         let root = SelectedListContent::parse_from_bytes(&raw)?;
         let mut added = 0;
-        for item in root.contents.items.iter().filter(|i| i.uri().contains(":playlist:")) {
-            let id = item.uri().rsplit(':').next().context("bad playlist URI")?;
+        let ids: Vec<&str> = root.contents.items.iter()
+            .filter(|i| i.uri().contains(":playlist:"))
+            .filter_map(|i| i.uri().rsplit(':').next())
+            .collect();
+        match liked(session).await {
+            Ok(tracks) => added += add(session, index, &tracks, "Liked Songs").await?,
+            Err(e) => eprintln!("could not read Liked Songs: {e:#}"),
+        }
+        for (n, id) in ids.iter().enumerate() {
             let uri = SpotifyUri::from_uri(&format!("spotify:playlist:{id}"))?;
-            let playlist = match Playlist::get(session, &uri).await {
-                Ok(p) => p,
-                Err(e) => { eprintln!("skipped playlist {id}: {e}"); continue; }
-            };
-            for track in playlist.tracks() {
-                if !matches!(track, SpotifyUri::Track { .. }) { continue; }
-                let key = track.to_uri()?;
-                if index.contains(&key)? { continue; }
-                let Ok(m) = Meta::get(session, track).await else { continue };
-                index.upsert(&Track {
-                    uri: key,
-                    title: m.name,
-                    artist: m.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "),
-                    album: m.album.name,
-                    duration_ms: m.duration.into(),
-                    // No moods in Spotify metadata: seed tags with the playlist name.
-                    tags: playlist.attributes.name.clone(),
-                })?;
-                added += 1;
+            match Playlist::get(session, &uri).await {
+                Ok(p) => {
+                    println!("playlist {}/{}", n + 1, ids.len());
+                    let tracks: Vec<SpotifyUri> = p.tracks().cloned().collect();
+                    added += add(session, index, &tracks, &p.attributes.name).await?;
+                }
+                Err(e) => eprintln!("skipped playlist {id}: {e}"),
             }
         }
         Ok(added)
     }
 
+    async fn liked(session: &Session) -> Result<Vec<SpotifyUri>> {
+        let context = session.spclient()
+            .get_context(&format!("spotify:user:{}:collection", session.username()))
+            .await?;
+        let mut uris = Vec::new();
+        for page in context.pages {
+            uris.extend(page.tracks.iter().map(|t| t.uri().to_string()));
+            // Long collections arrive in pages; an empty page only carries its own URL.
+            let mut next = if page.tracks.is_empty() { page.page_url().to_string() } else { page.next_page_url().to_string() };
+            while !next.is_empty() {
+                let raw = session.spclient().get_next_page(&next).await?;
+                let json: serde_json::Value = serde_json::from_slice(&raw)?;
+                let tracks = json["tracks"].as_array().cloned().unwrap_or_default();
+                if tracks.is_empty() { break; }
+                uris.extend(tracks.iter().filter_map(|t| t["uri"].as_str().map(String::from)));
+                next = json["next_page_url"].as_str().or(json["nextPageUrl"].as_str()).unwrap_or("").to_string();
+            }
+        }
+        Ok(uris.iter().filter_map(|u| SpotifyUri::from_uri(u).ok()).collect())
+    }
+
+    async fn add(session: &Session, index: &Index, tracks: &[SpotifyUri], tag: &str) -> Result<usize> {
+        let mut added = 0;
+        println!("{tag}: checking {} tracks", tracks.len());
+        for (n, track) in tracks.iter().enumerate() {
+            if n > 0 && n % 100 == 0 { println!("  {n}/{}", tracks.len()); }
+            if !matches!(track, SpotifyUri::Track { .. }) { continue; }
+            let key = track.to_uri()?;
+            if index.contains(&key)? { continue; }
+            let Ok(m) = Meta::get(session, track).await else { continue };
+            index.upsert(&Track {
+                uri: key,
+                title: m.name,
+                artist: m.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "),
+                album: m.album.name,
+                duration_ms: m.duration.into(),
+                // No moods in Spotify metadata: seed tags with the playlist name.
+                tags: tag.to_string(),
+            })?;
+            added += 1;
+        }
+        Ok(added)
+    }
+
+    /// Cached credentials only: a background task must never open a login page.
+    async fn reconnect(dir: &Path) -> Result<Session> {
+        let cache = Cache::new(Some(dir), None::<&Path>, None::<&Path>, None)?;
+        let creds = cache.credentials().context("no saved login")?;
+        let session = Session::new(SessionConfig::default(), Some(cache));
+        session.connect(creds, true).await?;
+        Ok(session)
+    }
+
     /// One task owns the player and the queue; the rest of the app only sends commands.
-    pub fn start(session: Session) -> Result<mpsc::Sender<Cmd>> {
+    pub fn start(mut session: Session, dir: std::path::PathBuf) -> Result<mpsc::Sender<Cmd>> {
         let backend = audio_backend::find(None).context("no audio backend")?;
-        let player = Player::new(PlayerConfig::default(), session, Box::new(NoOpVolume), move || {
+        let player = Player::new(PlayerConfig::default(), session.clone(), Box::new(NoOpVolume), move || {
             backend(None, AudioFormat::default())
         });
         let mut events = player.get_player_event_channel();
@@ -95,10 +152,25 @@ mod real {
         tokio::spawn(async move {
             let mut queue: VecDeque<String> = VecDeque::new();
             let mut current: Option<SpotifyUri> = None;
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
             loop {
+                let mut dropped = session.is_invalid();
+                if dropped {
+                    match reconnect(&dir).await {
+                        Ok(new) => { player.set_session(new.clone()); session = new; println!("reconnected to Spotify"); }
+                        Err(e) => eprintln!("Spotify reconnect failed, retrying: {e:#}"),
+                    }
+                }
                 let advance = tokio::select! {
+                    _ = tick.tick() => false,
                     cmd = rx.recv() => match cmd {
                         None => break,
+                        Some(Cmd::Clear) => { queue.clear(); false }
+                        Some(Cmd::Status(reply)) => {
+                            let now = current.as_ref().and_then(|u| u.to_uri().ok());
+                            let _ = reply.send((now, queue.iter().cloned().collect()));
+                            false
+                        }
                         Some(Cmd::Play(uris)) => { queue = uris.into(); true }
                         Some(Cmd::Queue(uris)) => { queue.extend(uris); current.is_none() }
                         Some(Cmd::Pause) => { player.pause(); false }
@@ -108,8 +180,16 @@ mod real {
                     },
                     Some(ev) = events.recv() => match ev {
                         // Ignore late events for a track that was already replaced.
-                        PlayerEvent::EndOfTrack { track_id, .. } | PlayerEvent::Unavailable { track_id, .. } =>
-                            current.as_ref() == Some(&track_id),
+                        PlayerEvent::EndOfTrack { track_id, .. } => current.as_ref() == Some(&track_id),
+                        PlayerEvent::Unavailable { track_id, .. } => {
+                            dropped |= session.is_invalid();
+                            if dropped && current.as_ref() == Some(&track_id) {
+                                if !session.is_invalid() { player.load(track_id, true, 0); }
+                                false
+                            } else {
+                                current.as_ref() == Some(&track_id)
+                            }
+                        }
                         _ => false,
                     },
                 };

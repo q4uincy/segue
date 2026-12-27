@@ -6,6 +6,11 @@ use rusqlite::{Connection, params};
 
 pub struct Index(Connection);
 
+/// Lowercase words only, so punctuation does not block a name match.
+fn plain(s: &str) -> String {
+    s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 impl Index {
     pub fn open(path: &std::path::Path) -> Result<Self> {
         let db = Connection::open(path)?;
@@ -59,12 +64,17 @@ impl Index {
         Ok(())
     }
 
+    pub fn label(&self, uri: &str) -> String {
+        self.0.query_row("SELECT title || ' - ' || artist FROM tracks WHERE uri=?1", [uri], |r| r.get(0))
+            .unwrap_or_else(|_| uri.to_string())
+    }
+
     /// Keyword hits rank first; the rest is a random fill so vague prompts still get options.
     pub fn candidates(&self, prompt: &str, limit: usize) -> Result<Vec<Track>> {
         let words: Vec<String> = prompt
             .to_lowercase()
             .split(|c: char| !c.is_alphanumeric())
-            .filter(|w| w.len() > 2 && !["play", "queue", "the", "from", "tracks", "songs", "library"].contains(w))
+            .filter(|w| w.len() > 2 && !["play", "queue", "the", "from", "some", "track", "tracks", "song", "songs", "library"].contains(w))
             .map(String::from)
             .collect();
         let mut stmt = self.0.prepare("SELECT uri,title,artist,album,duration_ms,tags || ' ' || moods FROM tracks ORDER BY random()")?;
@@ -73,9 +83,15 @@ impl Index {
                 Ok(Track { uri: r.get(0)?, title: r.get(1)?, artist: r.get(2)?, album: r.get(3)?, duration_ms: r.get(4)?, tags: r.get(5)? })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        let said = format!(" {} ", plain(prompt));
         all.sort_by_cached_key(|t| {
             let hay = format!("{} {} {} {}", t.title, t.artist, t.album, t.tags).to_lowercase();
-            std::cmp::Reverse(words.iter().filter(|w| hay.contains(w.as_str())).count())
+            // A named artist or title outranks any number of loose keyword hits.
+            let named = t.artist.split(',').chain([t.title.as_str()]).any(|n| {
+                let n = plain(n);
+                n.len() > 2 && said.contains(&format!(" {n} "))
+            });
+            std::cmp::Reverse(words.iter().filter(|w| hay.contains(w.as_str())).count() + if named { 100 } else { 0 })
         });
         all.truncate(limit);
         Ok(all)

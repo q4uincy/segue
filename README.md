@@ -39,7 +39,7 @@ ollama pull qwen2.5:7b
 
 ```bash
 chmod +x segue          # macOS / Linux
-./segue sync            # logs in, indexes your playlists
+./segue sync            # logs in, indexes Liked Songs and playlists
 ./segue                 # start the DJ
 ```
 
@@ -91,4 +91,6 @@ cargo run --locked            # stub player, no Spotify account
 | `src/ollama.rs` | Planning and tagging requests |
 | `src/spotify.rs` | Login, sync, playback queue |
 
-Not yet supported: Liked Songs, system tray, global hotkey.
+Other commands: `now playing`, `show queue`, `clear queue`. Lost Spotify connections are retried automatically.
+
+Not yet supported: system tray, global hotkey.

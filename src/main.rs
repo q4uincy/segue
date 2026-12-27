@@ -70,7 +70,7 @@ async fn run() -> Result<()> {
     }
 
     #[cfg(feature = "spotify")]
-    let player = spotify::start(spotify::connect(&cli.data_dir, cli.client_id).await?)?;
+    let player = spotify::start(spotify::connect(&cli.data_dir, cli.client_id).await?, cli.data_dir.clone())?;
     #[cfg(not(feature = "spotify"))]
     let player = spotify::start_stub();
 
@@ -86,7 +86,7 @@ async fn run() -> Result<()> {
 /// One front end among several: a tray or hotkey listener gets its own `DjHandle` clone.
 async fn repl(dj: dj::DjHandle) -> Result<()> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    println!("Type a request, or pause / resume / skip / game on / game music / game off / quit.");
+    println!("Type a request, or pause / resume / skip / game on / game music / game off / now playing / show queue / clear queue / quit.");
     while let Some(line) = lines.next_line().await? {
         match line.trim() {
             "" => continue,

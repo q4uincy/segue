@@ -38,6 +38,26 @@ impl Dj {
     // `&mut self` keeps this future Send: the SQLite connection is Send, not Sync.
     async fn handle(&mut self, input: &str) -> Result<String> {
         match input {
+            "now playing" | "show queue" => {
+                let (tx, rx) = oneshot::channel();
+                self.player.send(Cmd::Status(tx)).await.ok().context("player stopped")?;
+                let (now, queue) = rx.await.context("player stopped")?;
+                let mut text = match now {
+                    Some(u) => format!("Now playing: {}", self.index.label(&u)),
+                    None => "Nothing is playing.".into(),
+                };
+                if input == "show queue" {
+                    text += &format!("\n{} queued", queue.len());
+                    for u in queue.iter().take(20) {
+                        text += &format!("\n  {}", self.index.label(u));
+                    }
+                }
+                return Ok(text);
+            }
+            "clear queue" => {
+                self.player.send(Cmd::Clear).await.ok().context("player stopped")?;
+                return Ok("queue cleared".into());
+            }
             "game on" | "game music" => {
                 if self.gaming {
                     return Ok("game mode is already on; type `game off` first to change it".into());
@@ -71,6 +91,7 @@ impl Dj {
             "resume" => (Cmd::Resume, "resumed".to_string()),
             "skip" => (Cmd::Skip, "skipped".to_string()),
             prompt => {
+                let prompt = &digits(prompt);
                 let found = self.index.candidates(prompt, 60)?;
                 let plan = self.llm.plan(prompt, &found).await?;
                 let n = plan.tracks.len();
@@ -101,4 +122,20 @@ impl Dj {
         self.player.send(cmd).await.ok().context("player stopped")?;
         Ok(text)
     }
+}
+
+/// "three chill songs" -> "3 chill songs". Only before song/track, so titles stay intact.
+fn digits(prompt: &str) -> String {
+    const N: [&str; 9] = ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+    let words: Vec<&str> = prompt.split_whitespace().collect();
+    words.iter().enumerate().map(|(i, w)| {
+        let counts = words[i + 1..].iter().take(3).any(|x| {
+            let x = x.to_lowercase();
+            x.starts_with("song") || x.starts_with("track")
+        });
+        match N.iter().position(|n| n.eq_ignore_ascii_case(w)) {
+            Some(p) if counts => (p + 2).to_string(),
+            _ => w.to_string(),
+        }
+    }).collect::<Vec<_>>().join(" ")
 }
