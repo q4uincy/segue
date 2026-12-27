@@ -49,7 +49,16 @@ Linux binaries need ALSA and OpenSSL 3 (`libasound2`, `libssl3`). The binaries a
 
 ## Game mode
 
-Type `game on` before playing: the music stops, the queue is cleared, the tagger pauses and **Ollama is closed** (for every app using it). Segue stays open and idle. Type `game off` to restart Ollama.
+Segue switches game mode on when `VALORANT-Win64-Shipping.exe` starts and off when it closes. It only reads the process list and never touches the game.
+
+| Flag | Effect |
+|---|---|
+| `--auto-game music` (default) | music keeps playing; tagger and Ollama stop |
+| `--auto-game full` | music stops too |
+| `--auto-game off` | manual only |
+| `--game-process NAME` | watch a different program |
+
+Manual commands: `game music`, `game on`, `game off`. Type `game on`: the music stops, the queue is cleared, the tagger pauses and **Ollama is closed** (for every app using it). Segue stays open and idle. Type `game off` to restart Ollama.
 
 ## Mood tagging
 

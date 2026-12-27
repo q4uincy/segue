@@ -25,10 +25,9 @@ impl Ollama {
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["play", "queue", "pause", "resume", "skip", "none"]},
-                "tracks": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": tracks.len().saturating_sub(1)}},
-                "reply": {"type": "string"}
+                "tracks": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": tracks.len().saturating_sub(1)}}
             },
-            "required": ["action", "tracks", "reply"]
+            "required": ["action", "tracks"]
         });
         let body = json!({
             "model": self.model,

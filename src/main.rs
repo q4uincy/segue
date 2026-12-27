@@ -1,4 +1,5 @@
 mod dj;
+mod gamewatch;
 mod index;
 mod models;
 mod ollama;
@@ -20,6 +21,12 @@ struct Cli {
     /// Your own OAuth client ID (used at first login only)
     #[arg(long, env = "SPOTIFY_CLIENT_ID")]
     client_id: Option<String>,
+    /// What a detected game does: keep the music, stop everything, or nothing
+    #[arg(long, value_enum, default_value = "music")]
+    auto_game: gamewatch::Auto,
+    /// Process name that counts as the game
+    #[arg(long, default_value = "VALORANT-Win64-Shipping.exe")]
+    game_process: String,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -71,13 +78,15 @@ async fn run() -> Result<()> {
     let (busy, watching) = tokio::sync::watch::channel(false);
     let worker_db = index::Index::open(&cli.data_dir.join("library.db"))?;
     tokio::spawn(index::tag_worker(worker_db, llm.clone(), watching));
-    repl(dj::spawn(index, llm, player, busy)).await
+    let dj = dj::spawn(index, llm, player, busy);
+    tokio::spawn(gamewatch::watch(dj.clone(), cli.auto_game, cli.game_process));
+    repl(dj).await
 }
 
 /// One front end among several: a tray or hotkey listener gets its own `DjHandle` clone.
 async fn repl(dj: dj::DjHandle) -> Result<()> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
-    println!("Type a request, or pause / resume / skip / game on / game off / quit.");
+    println!("Type a request, or pause / resume / skip / game on / game music / game off / quit.");
     while let Some(line) = lines.next_line().await? {
         match line.trim() {
             "" => continue,

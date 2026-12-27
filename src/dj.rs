@@ -38,17 +38,31 @@ impl Dj {
     // `&mut self` keeps this future Send: the SQLite connection is Send, not Sync.
     async fn handle(&mut self, input: &str) -> Result<String> {
         match input {
-            "game on" => {
+            "game on" | "game music" => {
+                if self.gaming {
+                    return Ok("game mode is already on; type `game off` first to change it".into());
+                }
                 self.gaming = true;
-                self.player.send(Cmd::Stop).await.ok().context("player stopped")?;
+                let music = input == "game music";
+                if !music {
+                    self.player.send(Cmd::Stop).await.ok().context("player stopped")?;
+                }
                 self.llm.shutdown().await?;
-                return Ok("game mode on: music, tagger and Ollama are stopped".into());
+                return Ok(if music {
+                    "game mode on: music keeps playing; tagger and Ollama are stopped"
+                } else {
+                    "game mode on: music, tagger and Ollama are stopped"
+                }.into());
             }
             "game off" => {
+                if !self.gaming {
+                    return Ok("game mode is already off".into());
+                }
                 self.llm.start().await?;
                 self.gaming = false;
                 return Ok("game mode off".into());
             }
+            "pause" | "resume" | "skip" => {}
             _ if self.gaming => return Ok("game mode is on; type `game off` first".into()),
             _ => {}
         }
@@ -59,7 +73,16 @@ impl Dj {
             prompt => {
                 let found = self.index.candidates(prompt, 60)?;
                 let plan = self.llm.plan(prompt, &found).await?;
-                let mut text = plan.reply;
+                let n = plan.tracks.len();
+                let songs = if n == 1 { "song" } else { "songs" };
+                let mut text = match plan.action {
+                    Action::Play if n > 0 => format!("Playing {n} {songs}:"),
+                    Action::Queue if n > 0 => format!("Queued {n} {songs}:"),
+                    Action::Pause => "paused".into(),
+                    Action::Resume => "resumed".into(),
+                    Action::Skip => "skipped".into(),
+                    _ => return Ok("I couldn't match that. Try naming an artist, mood or song.".into()),
+                };
                 for &i in &plan.tracks {
                     text += &format!("\n  {} - {}", found[i].title, found[i].artist);
                 }

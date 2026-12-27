@@ -20,5 +20,4 @@ pub struct Plan {
     pub action: Action,
     /// Candidate numbers, not URIs: small models miscopy 22-character IDs.
     pub tracks: Vec<usize>,
-    pub reply: String,
 }
