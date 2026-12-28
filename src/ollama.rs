@@ -3,6 +3,8 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{process::{Command, Stdio}, time::Duration};
 
+pub const GENRES: [&str; 20] = ["pop", "indie-pop", "indie-rock", "rock", "alternative", "hip-hop", "rnb", "phonk", "electronic", "lofi", "classical", "jazz", "metal", "folk", "bollywood", "pakistani", "punjabi", "k-pop", "latin", "soundtrack"];
+
 const MOODS: [&str; 8] = ["focus", "late-night", "workout", "chill", "energetic", "happy", "melancholy", "romantic"];
 
 #[derive(Clone)]
@@ -35,7 +37,7 @@ impl Ollama {
             "format": schema,
             "options": {"temperature": 0.2, "num_ctx": 8192},
             "messages": [
-                {"role": "system", "content": "You are a DJ. Choose only from the numbered candidates. Honor the requested count. For pause, resume, skip or none, tracks is []."},
+                {"role": "system", "content": "You are a DJ. Choose only from the numbered candidates, and only songs that fit the genre or mood asked for; fewer is better than a bad fit. Honor the requested count. For pause, resume, skip or none, tracks is []."},
                 {"role": "user", "content": format!("Candidates:\n{list}\nRequest: {prompt}")}
             ]
         });
@@ -46,11 +48,15 @@ impl Ollama {
         Ok(plan)
     }
 
-    async fn running(&self) -> bool {
+    pub async fn running(&self) -> bool {
         self.http.get(format!("{}/api/version", self.url)).timeout(Duration::from_secs(1)).send().await.is_ok()
     }
 
     /// Closes every local Ollama process, including ones other apps are using.
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
     pub async fn shutdown(&self) -> Result<()> {
         // The Windows tray app goes first so it cannot restart the server.
         let (tool, targets): (&str, &[&[&str]]) = if cfg!(windows) {
@@ -93,7 +99,7 @@ impl Ollama {
     /// Returns (position in `tracks`, moods). Unanswered tracks are omitted.
     pub async fn tag(&self, tracks: &[Track]) -> Result<Vec<(usize, Vec<String>)>> {
         #[derive(serde::Deserialize)]
-        struct Item { id: usize, moods: Vec<String> }
+        struct Item { id: usize, genre: String, moods: Vec<String> }
         #[derive(serde::Deserialize)]
         struct Batch { items: Vec<Item> }
 
@@ -102,7 +108,8 @@ impl Ollama {
             .collect();
         let schema = json!({"type": "object", "required": ["items"], "properties": {"items": {
             "type": "array", "minItems": tracks.len(), "maxItems": tracks.len(),
-            "items": {"type": "object", "required": ["id", "moods"], "properties": {
+            "items": {"type": "object", "required": ["id", "genre", "moods"], "properties": {
+                "genre": {"type": "string", "enum": GENRES},
                 "id": {"type": "integer"},
                 "moods": {"type": "array", "minItems": 1, "maxItems": 3,
                           "items": {"type": "string", "enum": MOODS}}
@@ -112,13 +119,13 @@ impl Ollama {
             "model": self.model, "stream": false, "format": schema,
             "options": {"temperature": 0.0},
             "messages": [
-                {"role": "system", "content": "Classify the mood of every numbered song, using 1 to 3 of the allowed moods."},
+                {"role": "system", "content": "For every numbered song, give its one main genre and 1 to 3 moods. Use what you know about the artist; playlist names are hints."},
                 {"role": "user", "content": list}
             ]
         })).await?;
         Ok(batch.items.into_iter()
             .filter(|x| x.id < tracks.len())
-            .map(|mut x| { x.moods.retain(|m| MOODS.contains(&m.as_str())); (x.id, x.moods) })
+            .map(|mut x| { x.moods.retain(|m| MOODS.contains(&m.as_str())); x.moods.insert(0, x.genre); (x.id, x.moods) })
             .filter(|(_, m)| !m.is_empty())
             .collect())
     }

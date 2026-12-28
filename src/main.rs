@@ -1,8 +1,11 @@
 mod dj;
 mod gamewatch;
+#[cfg(feature = "ui")]
+mod hotkey;
 mod index;
 mod models;
 mod ollama;
+mod settings;
 mod spotify;
 #[cfg(feature = "ui")]
 mod ui;
@@ -56,7 +59,9 @@ fn main() -> Result<()> {
     }
     std::fs::create_dir_all(&cli.data_dir)?;
     let lock = std::fs::File::create(cli.data_dir.join("tray.lock"))?;
-    if tray && lock.try_lock().is_err() {
+    // A restart from Settings overlaps the old process for a moment.
+    let locked = (0..20).any(|_| lock.try_lock().is_ok() || { std::thread::sleep(std::time::Duration::from_millis(150)); false });
+    if tray && !locked {
         println!("Segue is already running in the tray.");
         return Ok(());
     }
@@ -110,6 +115,7 @@ async fn run(cli: Cli, tray: bool) -> Result<Option<dj::DjHandle>> {
         Some(Command::Ui) | Some(Command::Chat) | None => {}
     }
 
+    let prefs = settings::Settings::load(&cli.data_dir);
     #[cfg(feature = "spotify")]
     let player = {
         // At Windows startup the network may not be up yet.
@@ -125,17 +131,28 @@ async fn run(cli: Cli, tray: bool) -> Result<Option<dj::DjHandle>> {
                 Err(e) => return Err(e),
             }
         };
-        spotify::start(session, cli.data_dir.clone())?
+        spotify::start(session, cli.data_dir.clone(), &prefs)?
     };
     #[cfg(not(feature = "spotify"))]
     let player = spotify::start_stub();
 
-    let llm = ollama::Ollama::new(cli.ollama_url, cli.model)?;
+    let llm = ollama::Ollama::new(cli.ollama_url, if prefs.model.is_empty() { cli.model } else { prefs.model.clone() })?;
     let (busy, watching) = tokio::sync::watch::channel(false);
     let worker_db = index::Index::open(&cli.data_dir.join("library.db"))?;
-    tokio::spawn(index::tag_worker(worker_db, llm.clone(), watching));
+    if prefs.tagging {
+        tokio::spawn(index::tag_worker(worker_db, llm.clone(), watching));
+    }
     let dj = dj::spawn(index, llm, player, busy);
-    tokio::spawn(gamewatch::watch(dj.clone(), cli.auto_game, cli.game_process));
+    tokio::spawn(gamewatch::watch(
+        dj.clone(),
+        match prefs.auto_game.as_str() {
+            "music" => gamewatch::Auto::Music,
+            "full" => gamewatch::Auto::Full,
+            "off" => gamewatch::Auto::Off,
+            _ => cli.auto_game,
+        },
+        if prefs.game_process.is_empty() { cli.game_process } else { prefs.game_process.clone() },
+    ));
     if tray {
         return Ok(Some(dj));
     }

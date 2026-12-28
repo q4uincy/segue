@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Lets the flyout listen for the summon event",
+  "windows": ["main"],
+  "permissions": ["core:event:default"]
+}

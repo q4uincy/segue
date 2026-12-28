@@ -1,0 +1,77 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+:root{color-scheme:dark;--bg:#0d0f13;--fg:#f2f4f7;--mut:#9ca5b1;--a:#46e394;--on:#07120c;--font:"Segoe UI";--line:color-mix(in srgb,var(--fg) 10%,transparent)}
+*{box-sizing:border-box;margin:0}
+body{height:100vh;display:flex;background:var(--bg);color:var(--fg);font:14px var(--font),"Segoe UI",system-ui,sans-serif;user-select:none;transition:background .3s,color .3s}
+nav{width:180px;padding:16px 10px;border-right:1px solid var(--line);position:relative}
+nav button{display:block;width:100%;text-align:left;height:38px;margin-bottom:4px;border:0;background:none;position:relative}
+#pill{position:absolute;left:10px;right:10px;top:16px;height:38px;border-radius:10px;background:color-mix(in srgb,var(--a) 22%,transparent);transition:transform .35s cubic-bezier(.2,.9,.25,1.15)}
+main{flex:1;overflow:auto;padding:22px 26px}
+section{display:none}section.on{display:block}
+section.on>*{animation:in .35s cubic-bezier(.2,.8,.2,1) backwards}
+section.on>:nth-child(3){animation-delay:.04s}section.on>:nth-child(4){animation-delay:.08s}section.on>:nth-child(n+5){animation-delay:.12s}
+h2{margin-bottom:14px}
+label,.box{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:14px 0;border-bottom:1px solid var(--line)}
+small{display:block;color:var(--mut);margin-top:2px}
+button,select,input[type=text]{font:inherit;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px 12px;cursor:pointer;transition:transform .2s,border-color .2s}
+button:hover,select:hover{border-color:var(--a)}button:active{transform:scale(.95)}
+input[type=range],input[type=checkbox]{accent-color:var(--a)}input[type=range]{width:220px}
+input[type=checkbox]{width:18px;height:18px}
+#themes{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:14px 0}#themes button{height:52px;border-width:2px}#themes .sel{border-color:var(--a)}
+#bar{position:fixed;right:20px;bottom:20px;transform:translateY(90px);transition:transform .35s;background:var(--a);color:var(--on)}#bar.on{transform:none}
+@keyframes in{from{opacity:0;transform:translateY(12px)}}
+</style>
+<nav><div id="pill"></div><button>Appearance</button><button>Playback</button><button>Game mode</button><button>AI</button><button>General</button><button>About &amp; contact</button></nav>
+<main>
+<section><h2>Appearance</h2><div id="themes"></div>
+<label>Font<select id="font"></select></label>
+<label>Animations<input type="checkbox" id="motion"></label></section>
+<section><h2>Playback</h2><label>Volume<input type="range" id="volume" min="0" max="100"></label>
+<label><div>Audio quality<small>Applies after restart</small></div><select id="bitrate"><option value="96">Low (96 kbps)</option><option value="160">Normal (160)</option><option value="320">High (320)</option></select></label>
+<label><div>Even out loudness<small>Applies after restart</small></div><input type="checkbox" id="normalise"></label></section>
+<section><h2>Game mode</h2><label>When a game starts<select id="auto_game"><option value="">Default (keep music)</option><option value="music">Keep music, stop AI</option><option value="full">Stop everything</option><option value="off">Do nothing</option></select></label>
+<label><div>Game program<small>Name from Task Manager &gt; Details</small></div><input type="text" id="game_process" placeholder="VALORANT-Win64-Shipping.exe"></label></section>
+<section><h2>AI</h2><label><div>Ollama model<small>Pull it first with "ollama pull"</small></div><input type="text" id="model" placeholder="qwen2.5:7b"></label>
+<label><div>Background mood tagging<small>Uses your GPU while songs are untagged</small></div><input type="checkbox" id="tagging"></label></section>
+<section><h2>General</h2><label>Start with Windows<input type="checkbox" id="startup"></label>
+<label><div>Show or hide shortcut<small id="hint">Leave empty to disable</small></div><input type="text" id="shortcut" placeholder="Alt+Shift+S" spellcheck="false"></label>
+<div class="box">Library, settings and log<button data-open="folder">Open folder</button></div></section>
+<section><h2>About &amp; contact</h2><div class="box">Version<small id="version"></small></div>
+<div class="box">Report a bug or ask for a feature<button data-open="issue">Contact on GitHub</button></div>
+<div class="box">Source code<button data-open="repo">View</button></div>
+<div class="box">Updates<button data-open="releases">Releases</button></div></section>
+</main>
+<button id="bar">Restart to apply</button>
+<script src="theme.js"></script>
+<script>
+const {invoke}=window.__TAURI__.core,$=id=>document.getElementById(id);
+const tabs=[...document.querySelectorAll('nav button')],pages=[...document.querySelectorAll('section')];
+function show(n){$('pill').style.transform=`translateY(${n*42}px)`;pages.forEach((p,i)=>p.classList.toggle('on',i===n))}
+tabs.forEach((t,i)=>t.onclick=()=>show(i));show(0);
+const set=(k,v)=>{localStorage.setItem(k,v);applyLook();mark()};
+const mark=()=>[...$('themes').children].forEach(b=>b.classList.toggle('sel',b.textContent===look('theme','Native')));
+for(const [n,[bg,fg,,a]] of Object.entries(themes)){const b=document.createElement('button');b.textContent=n;b.style.cssText=`background:linear-gradient(135deg,${bg} 68%,${a||'#46e394'} 68%);color:${fg}`;b.onclick=()=>set('theme',n);$('themes').append(b)}
+for(const f of fonts)$('font').add(new Option(f,f));
+$('font').value=look('font',fonts[0]);$('font').onchange=e=>set('font',e.target.value);
+$('motion').checked=look('motion','on')==='on';$('motion').onchange=e=>set('motion',e.target.checked?'on':'off');
+mark();
+const keys=['volume','bitrate','normalise','auto_game','game_process','model','tagging'];
+invoke('get_settings').then(({prefs,startup,version})=>{
+  $('version').textContent=version;$('startup').checked=startup;
+  for(const k of keys){
+    const el=$(k),box=el.type==='checkbox';
+    box?el.checked=prefs[k]:el.value=prefs[k];
+    el[k==='volume'?'oninput':'onchange']=()=>{
+      prefs[k]=box?el.checked:(k==='volume'||k==='bitrate')?Number(el.value):el.value.trim();
+      invoke('save_settings',{prefs});
+      if(k!=='volume')$('bar').classList.add('on');
+    };
+  }
+});
+invoke('get_shortcut').then(s=>{$('shortcut').value=s.shortcut;if(s.error)$('hint').textContent=s.error});
+$('shortcut').onchange=()=>invoke('set_shortcut',{shortcut:$('shortcut').value}).then(()=>$('hint').textContent='Saved').catch(e=>$('hint').textContent=e);
+$('startup').onchange=e=>invoke('set_startup',{on:e.target.checked});
+$('bar').onclick=()=>invoke('restart');
+document.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>invoke('open_link',{what:b.dataset.open}));
+</script>

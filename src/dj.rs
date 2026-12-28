@@ -6,9 +6,14 @@ use tokio::sync::{mpsc, oneshot, watch};
 type Reply = oneshot::Sender<Result<String>>;
 
 #[derive(Clone)]
-pub struct DjHandle(mpsc::Sender<(String, Reply)>);
+pub struct DjHandle(mpsc::Sender<(String, Reply)>, mpsc::Sender<Cmd>);
 
 impl DjHandle {
+    #[cfg(feature = "ui")]
+    pub async fn volume(&self, percent: u8) {
+        let _ = self.1.send(Cmd::Volume(percent)).await;
+    }
+
     /// For async front ends. A tray or hotkey thread can drive this with `Handle::block_on`.
     pub async fn ask(&self, input: impl Into<String>) -> Result<String> {
         let (tx, rx) = oneshot::channel();
@@ -19,11 +24,12 @@ impl DjHandle {
 
 pub fn spawn(index: Index, llm: Ollama, player: mpsc::Sender<Cmd>, busy: watch::Sender<bool>) -> DjHandle {
     let (tx, mut rx) = mpsc::channel::<(String, Reply)>(8);
+    let direct = player.clone();
     let mut dj = Dj { index, llm, player, gaming: false, music: false };
     tokio::spawn(async move {
         while let Some((input, reply)) = rx.recv().await {
             // The UI polls these; they must not interrupt the tagger.
-            if !matches!(input.trim(), "show queue" | "now playing" | "game status") {
+            if !matches!(input.trim(), "show queue" | "now playing" | "game status" | "snapshot") {
                 busy.send_replace(true);
             }
             let out = dj.handle(input.trim()).await;
@@ -32,7 +38,7 @@ pub fn spawn(index: Index, llm: Ollama, player: mpsc::Sender<Cmd>, busy: watch::
             let _ = reply.send(out);
         }
     });
-    DjHandle(tx)
+    DjHandle(tx, direct)
 }
 
 struct Dj { index: Index, llm: Ollama, player: mpsc::Sender<Cmd>, gaming: bool, music: bool }
@@ -40,14 +46,39 @@ struct Dj { index: Index, llm: Ollama, player: mpsc::Sender<Cmd>, gaming: bool, 
 impl Dj {
     // `&mut self` keeps this future Send: the SQLite connection is Send, not Sync.
     async fn handle(&mut self, input: &str) -> Result<String> {
+        if let Some(i) = input.strip_prefix("jump ").and_then(|n| n.parse().ok()) {
+            self.player.send(Cmd::Jump(i)).await.ok().context("player stopped")?;
+            return Ok(String::new());
+        }
+        if let Some(ms) = input.strip_prefix("seek ").and_then(|n| n.parse().ok()) {
+            self.player.send(Cmd::Seek(ms)).await.ok().context("player stopped")?;
+            return Ok(String::new());
+        }
         match input {
+            "prev" => {
+                self.player.send(Cmd::Prev).await.ok().context("player stopped")?;
+                return Ok(String::new());
+            }
+            "snapshot" => {
+                let (tx, rx) = oneshot::channel();
+                self.player.send(Cmd::Status(tx)).await.ok().context("player stopped")?;
+                let s = rx.await.context("player stopped")?;
+                let (tagged, total) = self.index.progress()?;
+                return Ok(serde_json::json!({
+                    "now": s.now.map(|u| self.index.row(&u)), "cover": s.cover, "paused": s.paused, "position": s.position,
+                    "queue": s.queue.iter().take(50).map(|u| self.index.row(u)).collect::<Vec<_>>(),
+                    "tagged": tagged, "total": total, "model": self.llm.model(),
+                    "online": !self.gaming && self.llm.running().await, "gaming": self.gaming,
+                }).to_string());
+            }
             "game status" => {
                 return Ok(match (self.gaming, self.music) { (false, _) => "off", (_, true) => "music", _ => "full" }.into());
             }
             "now playing" | "show queue" => {
                 let (tx, rx) = oneshot::channel();
                 self.player.send(Cmd::Status(tx)).await.ok().context("player stopped")?;
-                let (now, queue) = rx.await.context("player stopped")?;
+                let s = rx.await.context("player stopped")?;
+                let (now, queue) = (s.now, s.queue);
                 let mut text = match now {
                     Some(u) => format!("Now playing: {}", self.index.label(&u)),
                     None => "Nothing is playing.".into(),
@@ -99,7 +130,10 @@ impl Dj {
             "skip" => (Cmd::Skip, "skipped".to_string()),
             prompt => {
                 let prompt = &digits(prompt);
-                let found = self.index.candidates(prompt, 60)?;
+                let found = self.index.candidates(prompt, 40)?;
+                if found.is_empty() {
+                    return Ok("No matching songs yet. Tagging may still be running.".into());
+                }
                 let plan = self.llm.plan(prompt, &found).await?;
                 let n = plan.tracks.len();
                 let songs = if n == 1 { "song" } else { "songs" };

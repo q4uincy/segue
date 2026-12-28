@@ -1,6 +1,9 @@
 #[derive(Debug)]
 #[cfg_attr(not(feature = "spotify"), allow(dead_code))]
-pub enum Cmd { Play(Vec<String>), Queue(Vec<String>), Pause, Resume, Skip, Stop, Clear, Status(tokio::sync::oneshot::Sender<(Option<String>, Vec<String>)>) }
+pub enum Cmd { Play(Vec<String>), Queue(Vec<String>), Pause, Resume, Skip, Stop, Clear, Volume(u8), Status(tokio::sync::oneshot::Sender<State>), Prev, Jump(usize), Seek(u32) }
+
+#[derive(Debug, Default)]
+pub struct State { pub now: Option<String>, pub queue: Vec<String>, pub paused: bool, pub cover: Option<String>, pub position: u32 }
 
 #[cfg(not(feature = "spotify"))]
 pub fn start_stub() -> tokio::sync::mpsc::Sender<Cmd> {
@@ -9,11 +12,12 @@ pub fn start_stub() -> tokio::sync::mpsc::Sender<Cmd> {
         let mut q: Vec<String> = Vec::new();
         while let Some(c) = rx.recv().await {
             match c {
-                Cmd::Status(r) => { let _ = r.send((q.first().cloned(), q.iter().skip(1).cloned().collect())); continue; }
+                Cmd::Status(r) => { let _ = r.send(State { now: q.first().cloned(), queue: q.iter().skip(1).cloned().collect(), ..State::default() }); continue; }
                 Cmd::Play(ref u) => q = u.clone(),
                 Cmd::Queue(ref u) => q.extend(u.clone()),
                 Cmd::Clear => q.truncate(1),
                 Cmd::Stop => q.clear(),
+                Cmd::Jump(i) if i + 1 < q.len() => { q.drain(..=i); }
                 _ => {}
             }
             println!("[stub player] {c:?}");
@@ -27,14 +31,15 @@ pub use real::*;
 
 #[cfg(feature = "spotify")]
 mod real {
-    use super::Cmd;
+    use super::{Cmd, State};
+    use std::sync::{Arc, Mutex};
     use crate::{index::Index, models::Track};
     use anyhow::{Context, Result};
     use librespot::{
         core::{Session, SessionConfig, SpotifyUri, authentication::Credentials, cache::Cache},
         metadata::{Metadata, Playlist, Track as Meta},
         oauth::OAuthClientBuilder,
-        playback::{audio_backend, config::{AudioFormat, PlayerConfig}, mixer::NoOpVolume, player::{Player, PlayerEvent}},
+        playback::{audio_backend, config::{AudioFormat, Bitrate, PlayerConfig}, mixer::{Mixer, MixerConfig, softmixer::SoftMixer}, player::{Player, PlayerEvent}},
         protocol::playlist4_external::SelectedListContent,
     };
     use protobuf::Message;
@@ -116,7 +121,7 @@ mod real {
             if n > 0 && n % 100 == 0 { println!("  {n}/{}", tracks.len()); }
             if !matches!(track, SpotifyUri::Track { .. }) { continue; }
             let key = track.to_uri()?;
-            if index.contains(&key)? { continue; }
+            if index.contains(&key)? { index.add_tag(&key, tag)?; continue; }
             let Ok(m) = Meta::get(session, track).await else { continue };
             index.upsert(&Track {
                 uri: key,
@@ -142,9 +147,17 @@ mod real {
     }
 
     /// One task owns the player and the queue; the rest of the app only sends commands.
-    pub fn start(mut session: Session, dir: std::path::PathBuf) -> Result<mpsc::Sender<Cmd>> {
+    pub fn start(mut session: Session, dir: std::path::PathBuf, prefs: &crate::settings::Settings) -> Result<mpsc::Sender<Cmd>> {
         let backend = audio_backend::find(None).context("no audio backend")?;
-        let player = Player::new(PlayerConfig::default(), session.clone(), Box::new(NoOpVolume), move || {
+        let mixer = SoftMixer::open(MixerConfig::default())?;
+        let level = |percent: u8| (u32::from(percent.min(100)) * u32::from(u16::MAX) / 100) as u16;
+        mixer.set_volume(level(prefs.volume));
+        let config = PlayerConfig {
+            bitrate: match prefs.bitrate { 96 => Bitrate::Bitrate96, 320 => Bitrate::Bitrate320, _ => Bitrate::Bitrate160 },
+            normalisation: prefs.normalise,
+            ..PlayerConfig::default()
+        };
+        let player = Player::new(config, session.clone(), mixer.get_soft_volume(), move || {
             backend(None, AudioFormat::default())
         });
         let mut events = player.get_player_event_channel();
@@ -152,6 +165,12 @@ mod real {
         tokio::spawn(async move {
             let mut queue: VecDeque<String> = VecDeque::new();
             let mut current: Option<SpotifyUri> = None;
+            let mut history: Vec<String> = Vec::new();
+            let mut paused = false;
+            // Last position the player reported, and when.
+            let mut clock = (0u32, std::time::Instant::now());
+            // (uri, cover URL), filled in the background so status replies never wait.
+            let art: Arc<Mutex<(String, Option<String>)>> = Arc::default();
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
             loop {
                 let mut dropped = session.is_invalid();
@@ -165,22 +184,56 @@ mod real {
                     _ = tick.tick() => false,
                     cmd = rx.recv() => match cmd {
                         None => break,
+                        Some(Cmd::Volume(v)) => { mixer.set_volume(level(v)); false }
                         Some(Cmd::Clear) => { queue.clear(); false }
                         Some(Cmd::Status(reply)) => {
                             let now = current.as_ref().and_then(|u| u.to_uri().ok());
-                            let _ = reply.send((now, queue.iter().cloned().collect()));
+                            let mut slot = art.lock().unwrap();
+                            if let (Some(uri), Some(key)) = (current.clone(), now.clone()) && slot.0 != key {
+                                *slot = (key.clone(), None);
+                                let (art, session) = (art.clone(), session.clone());
+                                tokio::spawn(async move {
+                                    let Ok(meta) = Meta::get(&session, &uri).await else { return };
+                                    let Some(id) = meta.album.covers.first().and_then(|c| c.id.to_base16().ok()) else { return };
+                                    let mut slot = art.lock().unwrap();
+                                    if slot.0 == key { slot.1 = Some(format!("https://i.scdn.co/image/{id}")); }
+                                });
+                            }
+                            let cover = slot.1.clone().filter(|_| now.is_some());
+                            let _ = reply.send(State {
+                                position: clock.0 + if paused { 0 } else { clock.1.elapsed().as_millis() as u32 },
+                                now, queue: queue.iter().cloned().collect(), paused, cover });
                             false
                         }
-                        Some(Cmd::Play(uris)) => { queue = uris.into(); true }
+                        Some(Cmd::Play(uris)) => { history.extend(current.as_ref().and_then(|u| u.to_uri().ok())); queue = uris.into(); true }
+                        Some(Cmd::Prev) => match history.pop() {
+                            Some(previous) => {
+                                if let Some(uri) = current.take().and_then(|u| u.to_uri().ok()) { queue.push_front(uri); }
+                                queue.push_front(previous);
+                                true
+                            }
+                            None => { player.seek(0); false }
+                        },
+                        Some(Cmd::Jump(i)) if i < queue.len() => {
+                            history.extend(current.take().and_then(|u| u.to_uri().ok()));
+                            queue.drain(..i);
+                            true
+                        }
+                        Some(Cmd::Jump(_)) => false,
+                        Some(Cmd::Seek(ms)) => { player.seek(ms); clock = (ms, std::time::Instant::now()); false }
                         Some(Cmd::Queue(uris)) => { queue.extend(uris); current.is_none() }
-                        Some(Cmd::Pause) => { player.pause(); false }
-                        Some(Cmd::Resume) => { player.play(); false }
-                        Some(Cmd::Skip) => { player.stop(); true }
+                        Some(Cmd::Pause) => { player.pause(); paused = true; false }
+                        Some(Cmd::Resume) => { player.play(); paused = false; false }
+                        Some(Cmd::Skip) => { history.extend(current.as_ref().and_then(|u| u.to_uri().ok())); player.stop(); true }
                         Some(Cmd::Stop) => { queue.clear(); current = None; player.stop(); false }
                     },
                     Some(ev) = events.recv() => match ev {
                         // Ignore late events for a track that was already replaced.
-                        PlayerEvent::EndOfTrack { track_id, .. } => current.as_ref() == Some(&track_id),
+                        PlayerEvent::EndOfTrack { track_id, .. } => {
+                            let done = current.as_ref() == Some(&track_id);
+                            if done { history.extend(track_id.to_uri().ok()); }
+                            done
+                        }
                         PlayerEvent::Unavailable { track_id, .. } => {
                             dropped |= session.is_invalid();
                             if dropped && current.as_ref() == Some(&track_id) {
@@ -190,10 +243,17 @@ mod real {
                                 current.as_ref() == Some(&track_id)
                             }
                         }
+                        PlayerEvent::Playing { position_ms, .. } | PlayerEvent::Paused { position_ms, .. }
+                        | PlayerEvent::Seeked { position_ms, .. } | PlayerEvent::PositionCorrection { position_ms, .. } => {
+                            clock = (position_ms, std::time::Instant::now());
+                            false
+                        }
                         _ => false,
                     },
                 };
                 if advance {
+                    paused = false;
+                    clock = (0, std::time::Instant::now());
                     current = std::iter::from_fn(|| queue.pop_front()).find_map(|u| SpotifyUri::from_uri(&u).ok());
                     match &current {
                         Some(uri) => player.load(uri.clone(), true, 0),
