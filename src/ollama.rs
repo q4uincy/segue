@@ -71,9 +71,9 @@ impl Ollama {
 
     /// A fresh install is not on this process's PATH yet, so look in the install folder first.
     pub fn exe() -> std::path::PathBuf {
-        std::env::var_os("LOCALAPPDATA")
-            .map(|d| std::path::PathBuf::from(d).join("Programs/Ollama/ollama.exe"))
-            .filter(|p| p.exists())
+        let chosen = crate::config::Config::load().ollama_dir.map(|d| std::path::PathBuf::from(d).join("ollama.exe"));
+        let usual = std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("Programs/Ollama/ollama.exe"));
+        chosen.into_iter().chain(usual).find(|p| p.exists())
             .unwrap_or_else(|| "ollama".into())
     }
 
@@ -82,6 +82,10 @@ impl Ollama {
             return Ok(());
         }
         let mut cmd = Command::new(Self::exe());
+        // This process may be older than the variable the installer saved.
+        if let Some(dir) = crate::config::Config::load().ollama_dir {
+            cmd.env("OLLAMA_MODELS", std::path::Path::new(&dir).join("models"));
+        }
         cmd.arg("serve").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW

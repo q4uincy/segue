@@ -28,6 +28,11 @@ pub async fn fetch_ollama_models() -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
+pub fn drives() -> Vec<String> {
+    ('C'..='Z').map(|c| format!("{c}:")).filter(|d| std::path::Path::new(&format!("{d}\\")).exists()).collect()
+}
+
+#[tauri::command]
 pub fn ollama_installed() -> bool {
     let mut cmd = std::process::Command::new(crate::ollama::Ollama::exe());
     cmd.arg("--version");
@@ -38,18 +43,34 @@ pub fn ollama_installed() -> bool {
 
 /// Runs in a visible window so the person sees what is installed and how far it is.
 #[tauri::command]
-pub fn install_requirements() -> Result<(), String> {
+pub fn install_requirements(drive: String) -> Result<(), String> {
     if !cfg!(windows) {
         return Err("Install Ollama with your package manager, then run: ollama pull qwen2.5:7b".into());
     }
     const SCRIPT: &str = r#"@echo off
 echo Installing what Segue needs. Keep this window open.
+set "DIR={DIR}"
 set "OLLAMA=%LOCALAPPDATA%\Programs\Ollama\ollama.exe"
-where ollama >nul 2>nul && set "OLLAMA=ollama" && goto model
+if defined DIR set "OLLAMA=%DIR%\ollama.exe"
 if exist "%OLLAMA%" goto model
-winget install --id Ollama.Ollama -e --accept-source-agreements --accept-package-agreements
+where ollama >nul 2>nul && set "OLLAMA=ollama" && goto model
+set "SETUP=%TEMP%\OllamaSetup.exe"
+if defined DIR set "SETUP=%DIR:~0,3%OllamaSetup.exe"
+curl.exe -L --fail -o "%SETUP%" https://ollama.com/download/OllamaSetup.exe
 if errorlevel 1 goto failed
+if not defined DIR goto usual
+mkdir "%DIR%\models" 2>nul
+setx OLLAMA_MODELS "%DIR%\models" >nul
+set "OLLAMA_MODELS=%DIR%\models"
+"%SETUP%" /DIR="%DIR%" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+goto installed
+:usual
+"%SETUP%" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
+:installed
+if not exist "%OLLAMA%" goto failed
+del "%SETUP%"
 :model
+if defined DIR set "OLLAMA_MODELS=%DIR%\models"
 start "" /b "%OLLAMA%" serve >nul 2>nul
 timeout /t 5 >nul
 "%OLLAMA%" pull qwen2.5:7b
@@ -63,8 +84,18 @@ echo.
 echo Something failed. Send a screenshot of this window.
 pause
 "#;
+    let letter = drive.chars().next().filter(|c| c.is_ascii_uppercase()).ok_or("Pick a drive")?;
+    let system = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    // The system drive uses Ollama's usual location; any other gets its own folder.
+    let dir = (!system.starts_with(letter)).then(|| format!("{letter}:\\Ollama"));
+    if !ollama_installed() {
+        let mut config = Config::load();
+        config.ollama_dir = dir.clone();
+        config.save().map_err(|e| e.to_string())?;
+    }
+    let script = SCRIPT.replace("{DIR}", &Config::load().ollama_dir.unwrap_or_default());
     let path = std::env::temp_dir().join("segue-install.cmd");
-    std::fs::write(&path, SCRIPT.replace('\n', "\r\n")).map_err(|e| e.to_string())?;
+    std::fs::write(&path, script.replace('\n', "\r\n")).map_err(|e| e.to_string())?;
     std::process::Command::new("cmd").args(["/C", "start", "Segue setup"]).arg(&path)
         .spawn().map(|_| ()).map_err(|e| e.to_string())
 }
@@ -264,7 +295,7 @@ pub fn run(dj: DjHandle, dir: PathBuf) -> Result<()> {
         .manage(Pinned(Default::default()))
         .manage(Moved(Default::default()))
         .manage(Anchor(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![ask, hide, get_settings, save_settings, open_link, set_startup, restart, settings_window, hotkey::get_shortcut, hotkey::set_shortcut, fetch_ollama_models, redo_setup, open_ollama, ollama_installed, install_requirements, open_spotify, pin, drag])
+        .invoke_handler(tauri::generate_handler![ask, hide, get_settings, save_settings, open_link, set_startup, restart, settings_window, hotkey::get_shortcut, hotkey::set_shortcut, fetch_ollama_models, redo_setup, open_ollama, ollama_installed, install_requirements, drives, open_spotify, pin, drag])
         .on_window_event(|window, event| match event {
             WindowEvent::Focused(false) if window.label() == "main" => {
                 let window = window.clone();

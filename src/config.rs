@@ -8,6 +8,8 @@ pub struct Config {
     pub spotify_client_id: Option<String>,
     pub use_builtin_client_id: bool,
     pub ollama_model: String,
+    /// Set when Ollama was installed to a chosen drive.
+    pub ollama_dir: Option<String>,
     pub onboarding_complete: bool,
     /// Empty disables it. Older files call this `shortcut`.
     #[serde(alias = "shortcut")]
@@ -16,7 +18,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { spotify_client_id: None, use_builtin_client_id: true, ollama_model: String::new(),
+        Self { spotify_client_id: None, use_builtin_client_id: true, ollama_model: String::new(), ollama_dir: None,
                onboarding_complete: false, global_shortcut: "Alt+Shift+S".into() }
     }
 }
