@@ -93,6 +93,20 @@ mod real {
         Ok(added)
     }
 
+    /// First-run sync: Liked Songs only, with progress for the setup screen.
+    #[cfg(feature = "ui")]
+    pub async fn sync_liked(session: &Session, index: &Index, progress: &dyn Fn(usize, usize)) -> Result<()> {
+        let tracks = liked(session).await?;
+        // `add` rewrites the playlist order each call, so store it once after the chunks.
+        for (n, chunk) in tracks.chunks(20).enumerate() {
+            progress(n * 20, tracks.len());
+            add(session, index, chunk, "Liked Songs").await?;
+        }
+        index.set_entries("Liked Songs", &tracks.iter().filter_map(|t| t.to_uri().ok()).collect::<Vec<_>>())?;
+        progress(tracks.len(), tracks.len());
+        Ok(())
+    }
+
     async fn liked(session: &Session) -> Result<Vec<SpotifyUri>> {
         let context = session.spclient()
             .get_context(&format!("spotify:user:{}:collection", session.username()))
@@ -117,6 +131,7 @@ mod real {
     async fn add(session: &Session, index: &Index, tracks: &[SpotifyUri], tag: &str) -> Result<usize> {
         let mut added = 0;
         println!("{tag}: checking {} tracks", tracks.len());
+        index.set_entries(tag, &tracks.iter().filter_map(|t| t.to_uri().ok()).collect::<Vec<_>>())?;
         for (n, track) in tracks.iter().enumerate() {
             if n > 0 && n % 100 == 0 { println!("  {n}/{}", tracks.len()); }
             if !matches!(track, SpotifyUri::Track { .. }) { continue; }

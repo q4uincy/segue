@@ -1,4 +1,7 @@
+mod config;
 mod dj;
+#[cfg(all(feature = "ui", feature = "spotify"))]
+mod setup;
 mod gamewatch;
 #[cfg(feature = "ui")]
 mod hotkey;
@@ -6,6 +9,7 @@ mod index;
 mod models;
 mod ollama;
 mod settings;
+mod smart;
 mod spotify;
 #[cfg(feature = "ui")]
 mod ui;
@@ -67,6 +71,10 @@ fn main() -> Result<()> {
     }
     let _dir = std::path::absolute(&cli.data_dir)?;
     let runtime = tokio::runtime::Runtime::new()?;
+    #[cfg(all(feature = "ui", feature = "spotify"))]
+    if tray && !config::Config::load().onboarding_complete {
+        return setup::run(_dir, runtime.handle().clone());
+    }
     if let Some(_dj) = runtime.block_on(run(cli, tray))? {
         #[cfg(feature = "ui")]
         ui::run(_dj, _dir)?;
@@ -115,13 +123,17 @@ async fn run(cli: Cli, tray: bool) -> Result<Option<dj::DjHandle>> {
         Some(Command::Ui) | Some(Command::Chat) | None => {}
     }
 
-    let prefs = settings::Settings::load(&cli.data_dir);
+    let mut prefs = settings::Settings::load(&cli.data_dir);
+    let saved = config::Config::load();
+    if !saved.ollama_model.is_empty() {
+        prefs.model = saved.ollama_model.clone();
+    }
     #[cfg(feature = "spotify")]
     let player = {
         // At Windows startup the network may not be up yet.
         let mut tries = 0;
         let session = loop {
-            match spotify::connect(&cli.data_dir, cli.client_id.clone()).await {
+            match spotify::connect(&cli.data_dir, cli.client_id.clone().or_else(|| saved.client_id())).await {
                 Ok(s) => break s,
                 Err(e) if tray && tries < 24 => {
                     eprintln!("Spotify not reachable yet: {e:#}");
@@ -131,6 +143,13 @@ async fn run(cli: Cli, tray: bool) -> Result<Option<dj::DjHandle>> {
                 Err(e) => return Err(e),
             }
         };
+        // Pick up new likes and playlist changes on every launch.
+        let (handle, fresh) = (tokio::runtime::Handle::current(), session.clone());
+        let library = index::Index::open(&cli.data_dir.join("library.db"))?;
+        std::thread::spawn(move || match handle.block_on(spotify::sync(&fresh, &library)) {
+            Ok(n) => println!("sync done, {n} new songs"),
+            Err(e) => eprintln!("sync: {e:#}"),
+        });
         spotify::start(session, cli.data_dir.clone(), &prefs)?
     };
     #[cfg(not(feature = "spotify"))]

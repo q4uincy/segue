@@ -1,5 +1,5 @@
 //! Tray icon plus a popup search bar. A front end only: all logic stays in `DjHandle`.
-use crate::{dj::DjHandle, hotkey, settings::Settings};
+use crate::{config::Config, dj::DjHandle, hotkey, settings::Settings};
 use anyhow::Result;
 use std::{path::PathBuf, sync::Mutex, time::Instant};
 use tauri::{
@@ -23,14 +23,37 @@ fn hide(window: tauri::WebviewWindow, closed: State<'_, Closed>) {
 struct Dir(PathBuf);
 
 #[tauri::command]
+pub async fn fetch_ollama_models() -> Result<Vec<String>, String> {
+    crate::ollama::models("http://localhost:11434").await.map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+fn redo_setup(app: AppHandle) -> Result<(), String> {
+    let mut config = Config::load();
+    config.onboarding_complete = false;
+    config.save().map_err(|e| e.to_string())?;
+    app.restart();
+}
+
+#[tauri::command]
 fn get_settings(dir: State<'_, Dir>) -> serde_json::Value {
-    serde_json::json!({ "prefs": Settings::load(&dir.0), "startup": reg(&["query", RUN_KEY, "/v", "Segue"]),
+    let mut prefs = Settings::load(&dir.0);
+    let config = Config::load();
+    if !config.ollama_model.is_empty() {
+        prefs.model = config.ollama_model;
+    }
+    serde_json::json!({ "prefs": prefs, "startup": reg(&["query", RUN_KEY, "/v", "Segue"]),
         "version": env!("CARGO_PKG_VERSION") })
 }
 
 #[tauri::command]
 async fn save_settings(prefs: Settings, dir: State<'_, Dir>, dj: State<'_, DjHandle>) -> Result<(), String> {
     dj.volume(prefs.volume).await;
+    let mut config = Config::load();
+    if config.ollama_model != prefs.model {
+        config.ollama_model = prefs.model.clone();
+        config.save().map_err(|e| e.to_string())?;
+    }
     prefs.save(&dir.0).map_err(|e| e.to_string())
 }
 
@@ -163,7 +186,7 @@ pub fn run(dj: DjHandle, dir: PathBuf) -> Result<()> {
         .manage(Dir(dir.clone()))
         .manage(Closed(Mutex::new(None)))
         .manage(Anchor(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![ask, hide, get_settings, save_settings, open_link, set_startup, restart, settings_window, hotkey::get_shortcut, hotkey::set_shortcut])
+        .invoke_handler(tauri::generate_handler![ask, hide, get_settings, save_settings, open_link, set_startup, restart, settings_window, hotkey::get_shortcut, hotkey::set_shortcut, fetch_ollama_models, redo_setup])
         .on_window_event(|window, event| match event {
             WindowEvent::Focused(false) if window.label() == "main" => {
                 *window.state::<Closed>().0.lock().unwrap() = Some(Instant::now());
@@ -225,6 +248,16 @@ pub fn run(dj: DjHandle, dir: PathBuf) -> Result<()> {
             tray.build(app)?;
 
             hotkey::init(app.handle());
+            let (handle, mut progress) = (app.handle().clone(), crate::index::PROGRESS.subscribe());
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    let now = *progress.borrow_and_update();
+                    let _ = handle.emit("tag-progress", now);
+                    if progress.changed().await.is_err() {
+                        break;
+                    }
+                }
+            });
             show(app.handle(), true);
             Ok(())
         })

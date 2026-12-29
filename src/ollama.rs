@@ -35,7 +35,8 @@ impl Ollama {
             "model": self.model,
             "stream": false,
             "format": schema,
-            "options": {"temperature": 0.2, "num_ctx": 8192},
+            "keep_alive": "15m",
+            "options": {"temperature": 0.2, "num_ctx": 4096, "num_predict": 300},
             "messages": [
                 {"role": "system", "content": "You are a DJ. Choose only from the numbered candidates, and only songs that fit the genre or mood asked for; fewer is better than a bad fit. Honor the requested count. For pause, resume, skip or none, tracks is []."},
                 {"role": "user", "content": format!("Candidates:\n{list}\nRequest: {prompt}")}
@@ -117,7 +118,8 @@ impl Ollama {
         }}});
         let batch: Batch = self.chat(json!({
             "model": self.model, "stream": false, "format": schema,
-            "options": {"temperature": 0.0},
+            "keep_alive": "15m",
+            "options": {"temperature": 0.0, "num_ctx": 4096},
             "messages": [
                 {"role": "system", "content": "For every numbered song, give its one main genre and 1 to 3 moods. Use what you know about the artist; playlist names are hints."},
                 {"role": "user", "content": list}
@@ -138,4 +140,13 @@ impl Ollama {
         let content = res["message"]["content"].as_str().context("no content in reply")?;
         serde_json::from_str(content).context("model returned invalid JSON")
     }
+}
+
+/// Installed model names, with a short timeout so the UI never hangs.
+#[cfg(feature = "ui")]
+pub async fn models(url: &str) -> Result<Vec<String>> {
+    let http = reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(2)).build()?;
+    let res: Value = http.get(format!("{url}/api/tags")).send().await
+        .context("Ollama is offline. Start it, then Refresh")?.error_for_status()?.json().await?;
+    Ok(res["models"].as_array().into_iter().flatten().filter_map(|m| m["name"].as_str().map(String::from)).collect())
 }

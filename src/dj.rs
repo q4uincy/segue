@@ -16,8 +16,21 @@ impl DjHandle {
 
     /// For async front ends. A tray or hotkey thread can drive this with `Handle::block_on`.
     pub async fn ask(&self, input: impl Into<String>) -> Result<String> {
+        let input = input.into();
+        // Playback controls skip the queue, so they work while the model is thinking.
+        let direct = match input.trim() {
+            "pause" => Some((Cmd::Pause, "paused")),
+            "resume" => Some((Cmd::Resume, "resumed")),
+            "skip" => Some((Cmd::Skip, "skipped")),
+            "prev" => Some((Cmd::Prev, "")),
+            _ => None,
+        };
+        if let Some((cmd, text)) = direct {
+            self.1.send(cmd).await.ok().context("player stopped")?;
+            return Ok(text.into());
+        }
         let (tx, rx) = oneshot::channel();
-        self.0.send((input.into(), tx)).await.ok().context("DJ core stopped")?;
+        self.0.send((input, tx)).await.ok().context("DJ core stopped")?;
         rx.await.context("DJ core stopped")?
     }
 }
@@ -120,6 +133,24 @@ impl Dj {
                 self.gaming = false;
                 return Ok("game mode off".into());
             }
+            "open ollama" => {
+                self.llm.start().await?;
+                return Ok("Ollama is open".into());
+            }
+            _ => {}
+        }
+        // Playlists, genres and moods need no model, so they also work in game mode.
+        if let Some(p) = crate::smart::pick(&self.index, &digits(input))? {
+            let n = p.uris.len();
+            if n == 0 {
+                let (tagged, total) = self.index.progress()?;
+                return Ok(format!("No songs found for {} ({tagged}/{total} tagged)", p.what));
+            }
+            let cmd = if p.queue { Cmd::Queue(p.uris) } else { Cmd::Play(p.uris) };
+            self.player.send(cmd).await.ok().context("player stopped")?;
+            return Ok(format!("{} {n} songs: {}", if p.queue { "Queued" } else { "Playing" }, p.what));
+        }
+        match input {
             "pause" | "resume" | "skip" => {}
             _ if self.gaming => return Ok("game mode is on; type `game off` first".into()),
             _ => {}
@@ -128,18 +159,23 @@ impl Dj {
             "pause" => (Cmd::Pause, "paused".to_string()),
             "resume" => (Cmd::Resume, "resumed".to_string()),
             "skip" => (Cmd::Skip, "skipped".to_string()),
+            _ if !self.llm.running().await => return Ok("Ollama is closed. Open it?".into()),
             prompt => {
                 let prompt = &digits(prompt);
+                let started = std::time::Instant::now();
                 let found = self.index.candidates(prompt, 40)?;
+                let filtered = started.elapsed();
                 if found.is_empty() {
                     return Ok("No matching songs yet. Tagging may still be running.".into());
                 }
                 let plan = self.llm.plan(prompt, &found).await?;
+                eprintln!("filter {} ms, model {} ms", filtered.as_millis(), (started.elapsed() - filtered).as_millis());
+                let seconds = started.elapsed().as_secs_f32();
                 let n = plan.tracks.len();
                 let songs = if n == 1 { "song" } else { "songs" };
                 let mut text = match plan.action {
-                    Action::Play if n > 0 => format!("Playing {n} {songs}:"),
-                    Action::Queue if n > 0 => format!("Queued {n} {songs}:"),
+                    Action::Play if n > 0 => format!("Playing {n} {songs} in {seconds:.1}s:"),
+                    Action::Queue if n > 0 => format!("Queued {n} {songs} in {seconds:.1}s:"),
                     Action::Pause => "paused".into(),
                     Action::Resume => "resumed".into(),
                     Action::Skip => "skipped".into(),

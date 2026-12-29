@@ -32,10 +32,11 @@ input[type=checkbox]{width:18px;height:18px}
 <label><div>Even out loudness<small>Applies after restart</small></div><input type="checkbox" id="normalise"></label></section>
 <section><h2>Game mode</h2><label>When a game starts<select id="auto_game"><option value="">Default (keep music)</option><option value="music">Keep music, stop AI</option><option value="full">Stop everything</option><option value="off">Do nothing</option></select></label>
 <label><div>Game program<small>Name from Task Manager &gt; Details</small></div><input type="text" id="game_process" placeholder="VALORANT-Win64-Shipping.exe"></label></section>
-<section><h2>AI</h2><label><div>Ollama model<small>Pull it first with "ollama pull"</small></div><input type="text" id="model" placeholder="qwen2.5:7b"></label>
+<section><h2>AI</h2><label><div>Ollama model<small>Pull it first with "ollama pull"</small></div><select id="model"></select></label>
 <label><div>Background mood tagging<small>Uses your GPU while songs are untagged</small></div><input type="checkbox" id="tagging"></label></section>
 <section><h2>General</h2><label>Start with Windows<input type="checkbox" id="startup"></label>
 <label><div>Show or hide shortcut<small id="hint">Leave empty to disable</small></div><input type="text" id="shortcut" placeholder="Alt+Shift+S" spellcheck="false"></label>
+<div class="box">First-run setup<button id="redo">Run again</button></div>
 <div class="box">Library, settings and log<button data-open="folder">Open folder</button></div></section>
 <section><h2>About &amp; contact</h2><div class="box">Version<small id="version"></small></div>
 <div class="box">Report a bug or ask for a feature<button data-open="issue">Contact on GitHub</button></div>
@@ -61,6 +62,10 @@ invoke('get_settings').then(({prefs,startup,version})=>{
   $('version').textContent=version;$('startup').checked=startup;
   for(const k of keys){
     const el=$(k),box=el.type==='checkbox';
+    if(k==='model'){
+      el.add(new Option(prefs.model||'Default',prefs.model));
+      invoke('fetch_ollama_models').then(list=>{for(const m of list)if(m!==prefs.model)el.add(new Option(m,m))}).catch(()=>{});
+    }
     box?el.checked=prefs[k]:el.value=prefs[k];
     el[k==='volume'?'oninput':'onchange']=()=>{
       prefs[k]=box?el.checked:(k==='volume'||k==='bitrate')?Number(el.value):el.value.trim();
@@ -71,6 +76,7 @@ invoke('get_settings').then(({prefs,startup,version})=>{
 });
 invoke('get_shortcut').then(s=>{$('shortcut').value=s.shortcut;if(s.error)$('hint').textContent=s.error});
 $('shortcut').onchange=()=>invoke('set_shortcut',{shortcut:$('shortcut').value}).then(()=>$('hint').textContent='Saved').catch(e=>$('hint').textContent=e);
+$('redo').onclick=()=>invoke('redo_setup');
 $('startup').onchange=e=>invoke('set_startup',{on:e.target.checked});
 $('bar').onclick=()=>invoke('restart');
 document.querySelectorAll('[data-open]').forEach(b=>b.onclick=()=>invoke('open_link',{what:b.dataset.open}));

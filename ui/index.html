@@ -37,6 +37,7 @@ button:hover{color:var(--fg);background:var(--soft)}button:active{transform:scal
 .row .sub{font-size:11px;margin:0}
 .tag,.row time{font-size:11px;color:var(--dim);font-variant-numeric:tabular-nums}
 .empty{padding:6px 8px;color:var(--dim);font-size:12px}
+#ask{display:flex;gap:6px;align-items:center;padding:6px 12px;border-top:1px solid var(--line)}#ask[hidden]{display:none}#ask button{width:auto;height:26px;padding:0 12px;border-radius:6px;background:var(--soft);color:var(--fg)}
 footer{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:0 12px;height:30px;border-top:1px solid var(--line);font-size:11px;color:var(--dim)}
 #status{display:flex;align-items:center;gap:6px;cursor:pointer}#status:hover{color:var(--fg)}
 #dot{width:6px;height:6px;border-radius:50%;background:#F59E0B;flex:none}#dot.ok{background:#1DB954}
@@ -53,8 +54,10 @@ footer{display:flex;justify-content:space-between;align-items:center;gap:8px;pad
 <div class="volume"><svg viewBox="0 0 16 16"><path d="M7.500 2.500v11L4 10.500H1.500v-5H4ZM10 5a4 4 0 0 1 0 6Z"/></svg><input type="range" id="vol" min="0" max="100" aria-label="Volume"></div></div>
 <div class="head"><span>Up next</span><button data-c="clear queue">Clear</button></div>
 <div id="list"></div>
+<div id="ask" hidden><span class="grow">Ollama is closed. Open it?</span><button id="yes">Yes</button><button id="no">No</button></div>
 <footer><span id="status" title="Open settings"><span id="dot"></span><span id="model" class="clip"></span></span><span id="count"></span></footer>
 </main>
+<script>window.__TAURI__.core.invoke('setup_needed').then(()=>location.replace('setup.html')).catch(()=>{})</script>
 <script src="theme.js"></script>
 <script>
 const {invoke}=window.__TAURI__.core,$=id=>document.getElementById(id),q=$('q');
@@ -86,11 +89,20 @@ function render(){
 }
 async function refresh(){try{state=JSON.parse(await invoke('ask',{input:'snapshot'}));at=state.position||0}catch(e){note=String(e)}render()}
 function say(text){note=text;clearTimeout(timer);timer=setTimeout(()=>{note='';render()},4000)}
+window.__TAURI__.event.listen('tag-progress',({payload:[tagged,total]})=>{state.tagged=tagged;state.total=total;$('count').textContent=total?`${tagged}/${total} tagged`:''});
+const controls=['pause','resume','skip','prev'];
 async function send(input){
+  if(controls.includes(input)){await invoke('ask',{input}).catch(e=>say(String(e)));if(input==='pause'||input==='resume')state.paused=input==='pause';render();if(!busy)await refresh();return}
   if(busy)return;busy=true;say('Working…');render();
-  try{say((await invoke('ask',{input})).split('\n')[0].replace(/:$/,''));if(input===q.value.trim())q.value=''}catch(e){say(String(e))}
+  try{const reply=await invoke('ask',{input});
+    if(reply==='Ollama is closed. Open it?'){pending=input;$('ask').hidden=false;say('')}
+    else{say(reply.split('\n')[0].replace(/:$/,''));if(input===q.value.trim())q.value=''}
+  }catch(e){say(String(e))}
   busy=false;await refresh();
 }
+let pending='';
+$('no').onclick=()=>$('ask').hidden=true;
+$('yes').onclick=async()=>{$('ask').hidden=true;await send('open ollama');await send(pending)};
 document.querySelectorAll('[data-c]').forEach(b=>b.onclick=()=>send(b.dataset.c));
 $('play').onclick=()=>send(state.now&&!state.paused?'pause':'resume');
 $('status').onclick=()=>invoke('settings_window');

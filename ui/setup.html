@@ -1,0 +1,59 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box;margin:0}[hidden]{display:none!important}
+body{height:100vh;background:transparent;color:#FAFAFA;font:13px "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif;user-select:none}
+main{height:100%;background:#111113;border:1px solid #27272A;border-radius:10px;padding:18px;display:flex;flex-direction:column;gap:10px;overflow:auto}
+header{display:flex;justify-content:space-between;align-items:center}h1{font-size:17px}h2{font-size:12px;color:#A1A1AA;border-top:1px solid #27272A;padding-top:12px}
+label{display:flex;gap:8px;align-items:center}input[type=radio]{accent-color:#1DB954}
+button,select,input[type=text]{font:inherit;color:#FAFAFA;background:#1C1C1F;border:1px solid #27272A;border-radius:6px;padding:7px 10px}
+button{cursor:pointer}button:disabled{opacity:.4;cursor:default}input[type=text]{width:100%;user-select:text}
+.row{display:flex;gap:8px}.row select{flex:1;min-width:0}small{color:#71717A;font-size:11px}
+#own{display:flex;flex-direction:column;gap:6px}#status{min-height:18px;color:#A1A1AA}#status.ok{color:#1DB954}
+#done{margin-top:auto;background:#FAFAFA;color:#111113;font-weight:600}
+</style>
+<main>
+<header><h1>Set up spoti-dj</h1><button id="close">✕</button></header>
+<h2>1. SPOTIFY (PREMIUM)</h2>
+<label><input type="radio" name="id" id="builtin" checked>Use Built-in Client ID (Quick Start)</label>
+<label><input type="radio" name="id" id="personal">Use Personal Client ID</label>
+<div id="own" hidden><input type="text" id="client" placeholder="Client ID" spellcheck="false"><div class="row"><button id="copy">Copy Redirect URI</button><small id="copied" hidden>Copied</small></div><small>Spotify may restrict new personal apps.</small></div>
+<button id="connect">Connect Spotify</button><div id="status"></div>
+<h2>2. LOCAL AI (OLLAMA)</h2>
+<div class="row"><select id="model"></select><button id="refresh">Refresh</button></div><small id="hint"></small>
+<button id="done" disabled>Start Using spoti-dj</button>
+</main>
+<script>
+const {invoke,}=window.__TAURI__.core,{listen}=window.__TAURI__.event,$=id=>document.getElementById(id);
+let connected=false,saved='';
+const ready=()=>$('done').disabled=!(connected&&$('model').value);
+const status=(text,ok)=>{$('status').textContent=text;$('status').className=ok?'ok':''};
+async function models(){
+  $('hint').textContent='Checking Ollama...';
+  try{const list=await invoke('fetch_ollama_models');
+    $('model').replaceChildren(...list.map(m=>new Option(m,m,false,m===saved)));
+    $('hint').textContent=list.length?'':'No models yet. Run: ollama pull qwen2.5:7b, then Refresh.';
+  }catch(e){$('model').replaceChildren();$('hint').textContent=String(e)}
+  ready();
+}
+listen('auth-status',e=>status(e.payload));
+listen('sync-progress',e=>status(`Syncing Liked Songs (${e.payload[0]}/${e.payload[1]})...`));
+$('builtin').onchange=$('personal').onchange=()=>$('own').hidden=!$('personal').checked;
+$('copy').onclick=async()=>{await navigator.clipboard.writeText('http://127.0.0.1:8898/login');$('copied').hidden=false;setTimeout(()=>$('copied').hidden=true,1500)};
+$('connect').onclick=async()=>{
+  $('connect').disabled=true;connected=false;ready();status('Connecting...');
+  try{await invoke('connect_spotify',{builtin:$('builtin').checked,clientId:$('client').value});connected=true;status('Spotify connected, Liked Songs synced',true)}
+  catch(e){status(String(e))}
+  $('connect').disabled=false;ready();
+};
+$('refresh').onclick=models;$('model').onchange=ready;
+$('done').onclick=()=>invoke('finish_setup',{model:$('model').value}).catch(e=>status(String(e)));
+$('close').onclick=()=>window.close();
+addEventListener('contextmenu',e=>e.preventDefault());
+invoke('setup_needed').then(s=>{
+  saved=s.model;$('client').value=s.clientId||'';
+  if(!s.builtin){$('personal').checked=true;$('own').hidden=false}
+  if(s.connected){connected=true;status('Spotify already connected',true)}
+  models();
+});
+</script>
