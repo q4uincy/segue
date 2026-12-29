@@ -34,6 +34,11 @@ pub fn pick(index: &Index, prompt: &str) -> Result<Option<Pick>> {
     let count = said.split_whitespace().find_map(|w| w.parse::<usize>().ok());
     let shuffle = said.contains(" shuffle");
 
+    // Whole sentences ("I'm sad and at work...") need the model to understand them.
+    if said.split_whitespace().count() > 6 && !said.contains(" playlist ") && !said.contains(" liked ") {
+        return Ok(None);
+    }
+
     // Playlists: "play my delusions playlist", "play liked songs".
     let liked = said.contains(" liked ") || said.contains(" lioked ");
     if liked || said.contains(" playlist ") {

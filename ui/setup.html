@@ -20,7 +20,7 @@ button{cursor:pointer}button:disabled{opacity:.4;cursor:default}input[type=text]
 <div id="own" hidden><input type="text" id="client" placeholder="Client ID" spellcheck="false"><div class="row"><button id="copy">Copy Redirect URI</button><small id="copied" hidden>Copied</small></div><small>Spotify may restrict new personal apps.</small></div>
 <button id="connect">Connect Spotify</button><div id="status"></div>
 <h2>2. LOCAL AI (OLLAMA)</h2>
-<div class="row"><select id="model"></select><button id="refresh">Refresh</button></div><small id="hint"></small>
+<div class="row"><select id="model"></select><button id="refresh">Refresh</button></div><button id="open" hidden>Open Ollama</button><button id="install" hidden>Yes, install</button><small id="hint"></small>
 <button id="done" disabled>Start Using spoti-dj</button>
 </main>
 <script>
@@ -32,8 +32,12 @@ async function models(){
   $('hint').textContent='Checking Ollama...';
   try{const list=await invoke('fetch_ollama_models');
     $('model').replaceChildren(...list.map(m=>new Option(m,m,false,m===saved)));
-    $('hint').textContent=list.length?'':'No models yet. Run: ollama pull qwen2.5:7b, then Refresh.';
-  }catch(e){$('model').replaceChildren();$('hint').textContent=String(e)}
+    $('open').hidden=true;
+    $('install').hidden=list.length>0;
+    $('hint').textContent=list.length?'':'No AI model yet. Download qwen2.5:7b (about 4.7 GB)?';
+  }catch(e){$('model').replaceChildren();const has=await invoke('ollama_installed');
+    $('open').hidden=!has;$('install').hidden=has;
+    $('hint').textContent=has?'Ollama is closed.':'Ollama is not installed. Do you want to install it and the AI model (about 7 GB)?'}
   ready();
 }
 listen('auth-status',e=>status(e.payload));
@@ -46,7 +50,18 @@ $('connect').onclick=async()=>{
   catch(e){status(String(e))}
   $('connect').disabled=false;ready();
 };
-$('refresh').onclick=models;$('model').onchange=ready;
+$('refresh').onclick=models;
+let poll;
+$('install').onclick=async()=>{
+  try{await invoke('install_requirements');$('install').hidden=true;$('hint').textContent='Installing in the Command Prompt window...';
+    clearInterval(poll);poll=setInterval(async()=>{const l=await invoke('fetch_ollama_models').catch(()=>[]);if(l.length){clearInterval(poll);models()}},10000);
+  }catch(e){$('hint').textContent=String(e)}
+};
+$('open').onclick=async()=>{
+  $('open').disabled=true;$('hint').textContent='Opening Ollama...';
+  try{await invoke('open_ollama');await models()}catch(e){$('hint').textContent=String(e)}
+  $('open').disabled=false;
+};$('model').onchange=ready;
 $('done').onclick=()=>invoke('finish_setup',{model:$('model').value}).catch(e=>status(String(e)));
 $('close').onclick=()=>window.close();
 addEventListener('contextmenu',e=>e.preventDefault());

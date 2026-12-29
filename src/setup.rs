@@ -58,7 +58,7 @@ fn finish_setup(app: AppHandle, model: String) -> Result<(), String> {
 pub fn run(dir: PathBuf, runtime: Handle) -> Result<()> {
     tauri::Builder::default()
         .manage(Ctx { dir, runtime })
-        .invoke_handler(tauri::generate_handler![setup_needed, connect_spotify, finish_setup, crate::ui::fetch_ollama_models])
+        .invoke_handler(tauri::generate_handler![setup_needed, connect_spotify, finish_setup, crate::ui::fetch_ollama_models, crate::ui::open_ollama, crate::ui::ollama_installed, crate::ui::install_requirements])
         .setup(|app| {
             if let Some(w) = app.get_webview_window("main") {
                 // Stays put while the user is in the browser, and is reachable from the taskbar.

@@ -1,4 +1,4 @@
-use crate::{models::Track, ollama::{GENRES, Ollama}};
+use crate::{models::Track, ollama::Ollama};
 use std::time::Duration;
 use tokio::sync::watch;
 use anyhow::Result;
@@ -11,7 +11,7 @@ pub struct Index(Connection);
 
 /// Lowercase words only, so punctuation does not block a name match.
 fn plain(s: &str) -> String {
-    s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ")
+    crate::smart::plain(s)
 }
 
 impl Index {
@@ -148,48 +148,20 @@ impl Index {
         }).take(limit).map(|x| x.0.clone()).collect())
     }
 
-    /// Only songs that match the request. Random songs are offered only when it names nothing specific.
-    pub fn candidates(&self, prompt: &str, limit: usize) -> Result<Vec<Track>> {
-        const FILLER: &[&str] = &["play", "queue", "put", "some", "something", "song", "songs", "track", "tracks",
-            "music", "the", "from", "my", "me", "like", "library", "playlist", "playlists", "please", "and", "for", "more"];
-        let said = format!(" {} ", plain(prompt));
-        let words: Vec<&str> = said.split_whitespace()
-            .filter(|w| w.len() > 1 && !FILLER.contains(w) && w.parse::<u32>().is_err())
-            .collect();
-        let topic = format!(" {} ", words.join(" "));
-        let asked_genre = GENRES.iter().any(|g| topic.contains(&format!(" {} ", plain(g))));
+    /// Songs by an artist, or with exactly this title when `title` is set.
+    pub fn by_name(&self, name: &str, title: bool, limit: usize) -> Result<Vec<String>> {
+        let sql = if title { "SELECT uri, title FROM tracks ORDER BY random()" } else { "SELECT uri, artist FROM tracks ORDER BY random()" };
+        let mut stmt = self.0.prepare(sql)?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let wanted = plain(name);
+        Ok(rows.into_iter()
+            .filter(|(_, v)| if title { plain(v) == wanted } else { plain(v).contains(&wanted) })
+            .take(limit).map(|x| x.0).collect())
+    }
 
-        let mut stmt = self.0.prepare("SELECT uri,title,artist,album,duration_ms,tags,moods FROM tracks ORDER BY random()")?;
-        let all = stmt.query_map([], |r| {
-            Ok((Track { uri: r.get(0)?, title: r.get(1)?, artist: r.get(2)?, album: r.get(3)?, duration_ms: r.get(4)?, tags: r.get(5)? },
-                r.get::<_, String>(6)?))
-        })?.collect::<rusqlite::Result<Vec<_>>>()?;
-
-        let mut scored: Vec<(usize, Track)> = all.into_iter().map(|(mut t, moods)| {
-            let pad = |s: &str| format!(" {} ", plain(s));
-            let (ai, lists, names) = (pad(&moods), pad(&t.tags), pad(&format!("{} {} {}", t.title, t.artist, t.album)));
-            let mut score = 0;
-            if t.artist.split(',').chain([t.title.as_str()]).any(|n| { let n = plain(n); n.len() > 2 && said.contains(&format!(" {n} ")) }) {
-                score += 100;
-            }
-            if !words.is_empty() && ai.contains(&topic) { score += 20; }
-            if !words.is_empty() && lists.contains(&topic) { score += 15; }
-            for w in &words {
-                let w = format!(" {w} ");
-                if ai.contains(&w) || lists.contains(&w) { score += 3; } else if names.contains(&w) { score += 1; }
-            }
-            if !moods.is_empty() { t.tags = format!("{}; {moods}", t.tags); }
-            (score, t)
-        }).collect();
-
-        let best = scored.iter().map(|x| x.0).max().unwrap_or(0);
-        if asked_genre && best < 3 {
-            return Ok(Vec::new());
-        }
-        // Weak half-matches are what made odd songs slip through.
-        scored.retain(|x| x.0 >= best.div_ceil(2));
-        scored.sort_by_key(|x| std::cmp::Reverse(x.0));
-        Ok(scored.into_iter().take(limit).map(|x| x.1).collect())
+    pub fn any(&self, limit: usize) -> Result<Vec<String>> {
+        self.strings(&format!("SELECT uri FROM tracks ORDER BY random() LIMIT {limit}"), &[])
     }
 }
 

@@ -28,6 +28,55 @@ pub async fn fetch_ollama_models() -> Result<Vec<String>, String> {
 }
 
 #[tauri::command]
+pub fn ollama_installed() -> bool {
+    let mut cmd = std::process::Command::new(crate::ollama::Ollama::exe());
+    cmd.arg("--version");
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    cmd.output().is_ok_and(|o| o.status.success())
+}
+
+/// Runs in a visible window so the person sees what is installed and how far it is.
+#[tauri::command]
+pub fn install_requirements() -> Result<(), String> {
+    if !cfg!(windows) {
+        return Err("Install Ollama with your package manager, then run: ollama pull qwen2.5:7b".into());
+    }
+    const SCRIPT: &str = r#"@echo off
+echo Installing what Segue needs. Keep this window open.
+set "OLLAMA=%LOCALAPPDATA%\Programs\Ollama\ollama.exe"
+where ollama >nul 2>nul && set "OLLAMA=ollama" && goto model
+if exist "%OLLAMA%" goto model
+winget install --id Ollama.Ollama -e --accept-source-agreements --accept-package-agreements
+if errorlevel 1 goto failed
+:model
+start "" /b "%OLLAMA%" serve >nul 2>nul
+timeout /t 5 >nul
+"%OLLAMA%" pull qwen2.5:7b
+if errorlevel 1 goto failed
+echo.
+echo Done. Go back to Segue.
+pause
+exit /b
+:failed
+echo.
+echo Something failed. Send a screenshot of this window.
+pause
+"#;
+    let path = std::env::temp_dir().join("segue-install.cmd");
+    std::fs::write(&path, SCRIPT.replace('\n', "\r\n")).map_err(|e| e.to_string())?;
+    std::process::Command::new("cmd").args(["/C", "start", "Segue setup"]).arg(&path)
+        .spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+/// Starts `ollama serve` without a console and waits until it answers.
+#[tauri::command]
+pub async fn open_ollama() -> Result<(), String> {
+    let ollama = crate::ollama::Ollama::new("http://localhost:11434".into(), String::new()).map_err(|e| e.to_string())?;
+    ollama.start().await.map_err(|e| format!("{e:#}. Is Ollama installed?"))
+}
+
+#[tauri::command]
 fn redo_setup(app: AppHandle) -> Result<(), String> {
     let mut config = Config::load();
     config.onboarding_complete = false;
@@ -55,6 +104,32 @@ async fn save_settings(prefs: Settings, dir: State<'_, Dir>, dj: State<'_, DjHan
         config.save().map_err(|e| e.to_string())?;
     }
     prefs.save(&dir.0).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_spotify(kind: &str, id: &str) {
+    // Only Spotify links with a plain ID can be built.
+    if !matches!(kind, "track" | "artist") || id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
+        return;
+    }
+    let program = if cfg!(windows) { "explorer" } else { "xdg-open" };
+    let _ = std::process::Command::new(program).arg(format!("https://open.spotify.com/{kind}/{id}")).spawn();
+}
+
+/// Pinned: stays open when another window is clicked.
+struct Pinned(std::sync::atomic::AtomicBool);
+/// Set once the user drags the window, so it reopens where they left it.
+struct Moved(std::sync::atomic::AtomicBool);
+
+#[tauri::command]
+fn pin(on: bool, state: State<'_, Pinned>) {
+    state.0.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[tauri::command]
+fn drag(window: tauri::WebviewWindow, moved: State<'_, Moved>) {
+    moved.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = window.start_dragging();
 }
 
 /// Fixed targets only: the page cannot open arbitrary programs.
@@ -119,7 +194,8 @@ fn show(app: &AppHandle, from_tray: bool) {
         .then(|| app.cursor_position().ok())
         .flatten()
         .and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten());
-    if let Some(m) = under_cursor.or_else(|| w.primary_monitor().ok().flatten()) {
+    let moved = app.state::<Moved>().0.load(std::sync::atomic::Ordering::Relaxed);
+    if let Some(m) = under_cursor.filter(|_| !moved).or_else(|| w.primary_monitor().ok().flatten().filter(|_| !moved)) {
         let (area, scale) = (m.work_area(), m.scale_factor());
         let (width, height, gap) = (360.0 * scale, 500.0 * scale, 8.0 * scale);
         let (left, top) = (area.position.x as f64, area.position.y as f64);
@@ -185,12 +261,21 @@ pub fn run(dj: DjHandle, dir: PathBuf) -> Result<()> {
         .manage(hotkey::Hotkey::default())
         .manage(Dir(dir.clone()))
         .manage(Closed(Mutex::new(None)))
+        .manage(Pinned(Default::default()))
+        .manage(Moved(Default::default()))
         .manage(Anchor(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![ask, hide, get_settings, save_settings, open_link, set_startup, restart, settings_window, hotkey::get_shortcut, hotkey::set_shortcut, fetch_ollama_models, redo_setup])
+        .invoke_handler(tauri::generate_handler![ask, hide, get_settings, save_settings, open_link, set_startup, restart, settings_window, hotkey::get_shortcut, hotkey::set_shortcut, fetch_ollama_models, redo_setup, open_ollama, ollama_installed, install_requirements, open_spotify, pin, drag])
         .on_window_event(|window, event| match event {
             WindowEvent::Focused(false) if window.label() == "main" => {
-                *window.state::<Closed>().0.lock().unwrap() = Some(Instant::now());
-                let _ = window.hide();
+                let window = window.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    let pinned = window.state::<Pinned>().0.load(std::sync::atomic::Ordering::Relaxed);
+                    if !pinned && !window.is_focused().unwrap_or(false) {
+                        *window.state::<Closed>().0.lock().unwrap() = Some(Instant::now());
+                        let _ = window.hide();
+                    }
+                });
             }
             WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
                 api.prevent_close();

@@ -18,6 +18,9 @@ pub enum Action { Play, Queue, Pause, Resume, Skip, None }
 #[derive(Debug, Deserialize)]
 pub struct Plan {
     pub action: Action,
-    /// Candidate numbers, not URIs: small models miscopy 22-character IDs.
-    pub tracks: Vec<usize>,
+    pub moods: Vec<String>,
+    pub genres: Vec<String>,
+    pub artist: String,
+    pub title: String,
+    pub count: usize,
 }

@@ -1,5 +1,5 @@
 //! Front-end-agnostic core: prompt -> SQLite + Ollama -> player.
-use crate::{index::Index, models::Action, ollama::Ollama, spotify::Cmd};
+use crate::{index::Index, models::{Action, Plan}, ollama::Ollama, spotify::Cmd};
 use anyhow::{Context, Result};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -18,6 +18,12 @@ impl DjHandle {
     pub async fn ask(&self, input: impl Into<String>) -> Result<String> {
         let input = input.into();
         // Playback controls skip the queue, so they work while the model is thinking.
+        if let Some(uri) = input.strip_prefix("info ") {
+            let (tx, rx) = oneshot::channel();
+            self.1.send(Cmd::Info(uri.to_string(), tx)).await.ok().context("player stopped")?;
+            return tokio::time::timeout(std::time::Duration::from_secs(15), rx).await
+                .ok().and_then(|r| r.ok()).context("Song details are unavailable");
+        }
         let direct = match input.trim() {
             "pause" => Some((Cmd::Pause, "paused")),
             "resume" => Some((Cmd::Resume, "resumed")),
@@ -57,6 +63,42 @@ pub fn spawn(index: Index, llm: Ollama, player: mpsc::Sender<Cmd>, busy: watch::
 struct Dj { index: Index, llm: Ollama, player: mpsc::Sender<Cmd>, gaming: bool, music: bool }
 
 impl Dj {
+    fn find(&self, prompt: &str, plan: &Plan) -> Result<(Vec<String>, String)> {
+        let count = plan.count.clamp(1, 50);
+        // A title counts only when the request is essentially that title: "play work", not "I'm at work".
+        let said = crate::smart::plain(prompt);
+        let title = crate::smart::plain(&plan.title);
+        if !title.trim().is_empty() {
+            let asked = said.replace(&crate::smart::plain(&plan.artist), " ");
+            let rest: Vec<&str> = asked.split_whitespace()
+                .filter(|w| !["play", "queue", "the", "song", "by", "called", "me", "please"].contains(w)).collect();
+            if rest.join(" ") == title.trim() {
+                return Ok((self.index.by_name(&plan.title, true, 1)?, plan.title.clone()));
+            }
+        }
+        if !plan.artist.trim().is_empty() && said.contains(&crate::smart::plain(&plan.artist)) {
+            return Ok((self.index.by_name(&plan.artist, false, count)?, plan.artist.clone()));
+        }
+        let tags: Vec<String> = plan.genres.iter().chain(&plan.moods).map(|t| crate::smart::plain(t).trim().to_string()).collect();
+        if tags.is_empty() {
+            return Ok((self.index.any(count)?, "a mix".into()));
+        }
+        let mut wanted: Vec<&str> = tags.iter().map(String::as_str).collect();
+        let mut uris = self.index.by_vibe(&wanted, count)?;
+        // Too narrow: keep the most important tag only.
+        if uris.len() < count.min(5) && wanted.len() > 1 {
+            wanted.truncate(1);
+            uris = self.index.by_vibe(&wanted, count)?;
+        }
+        Ok((uris, wanted.join(" + ")))
+    }
+
+    fn row(&self, uri: &str) -> serde_json::Value {
+        let mut row = self.index.row(uri);
+        row["uri"] = uri.into();
+        row
+    }
+
     // `&mut self` keeps this future Send: the SQLite connection is Send, not Sync.
     async fn handle(&mut self, input: &str) -> Result<String> {
         if let Some(i) = input.strip_prefix("jump ").and_then(|n| n.parse().ok()) {
@@ -78,8 +120,8 @@ impl Dj {
                 let s = rx.await.context("player stopped")?;
                 let (tagged, total) = self.index.progress()?;
                 return Ok(serde_json::json!({
-                    "now": s.now.map(|u| self.index.row(&u)), "cover": s.cover, "paused": s.paused, "position": s.position,
-                    "queue": s.queue.iter().take(50).map(|u| self.index.row(u)).collect::<Vec<_>>(),
+                    "now": s.now.map(|u| self.row(&u)), "cover": s.cover, "paused": s.paused, "position": s.position,
+                    "queue": s.queue.iter().take(50).map(|u| self.row(u)).collect::<Vec<_>>(),
                     "tagged": tagged, "total": total, "model": self.llm.model(),
                     "online": !self.gaming && self.llm.running().await, "gaming": self.gaming,
                 }).to_string());
@@ -161,39 +203,25 @@ impl Dj {
             "skip" => (Cmd::Skip, "skipped".to_string()),
             _ if !self.llm.running().await => return Ok("Ollama is closed. Open it?".into()),
             prompt => {
-                let prompt = &digits(prompt);
                 let started = std::time::Instant::now();
-                let found = self.index.candidates(prompt, 40)?;
-                let filtered = started.elapsed();
-                if found.is_empty() {
-                    return Ok("No matching songs yet. Tagging may still be running.".into());
+                let plan = self.llm.intent(&digits(prompt)).await?;
+                match plan.action {
+                    Action::Pause => (Cmd::Pause, "paused".to_string()),
+                    Action::Resume => (Cmd::Resume, "resumed".to_string()),
+                    Action::Skip => (Cmd::Skip, "skipped".to_string()),
+                    Action::None => return Ok("Tell me a mood, genre, artist or song.".into()),
+                    action => {
+                        let (uris, what) = self.find(prompt, &plan)?;
+                        let n = uris.len();
+                        if n == 0 {
+                            return Ok(format!("No songs found for {what}"));
+                        }
+                        let queue = action == Action::Queue;
+                        let verb = if queue { "Queued" } else { "Playing" };
+                        let text = format!("{verb} {n} songs, {what}, in {:.1}s", started.elapsed().as_secs_f32());
+                        (if queue { Cmd::Queue(uris) } else { Cmd::Play(uris) }, text)
+                    }
                 }
-                let plan = self.llm.plan(prompt, &found).await?;
-                eprintln!("filter {} ms, model {} ms", filtered.as_millis(), (started.elapsed() - filtered).as_millis());
-                let seconds = started.elapsed().as_secs_f32();
-                let n = plan.tracks.len();
-                let songs = if n == 1 { "song" } else { "songs" };
-                let mut text = match plan.action {
-                    Action::Play if n > 0 => format!("Playing {n} {songs} in {seconds:.1}s:"),
-                    Action::Queue if n > 0 => format!("Queued {n} {songs} in {seconds:.1}s:"),
-                    Action::Pause => "paused".into(),
-                    Action::Resume => "resumed".into(),
-                    Action::Skip => "skipped".into(),
-                    _ => return Ok("I couldn't match that. Try naming an artist, mood or song.".into()),
-                };
-                for &i in &plan.tracks {
-                    text += &format!("\n  {} - {}", found[i].title, found[i].artist);
-                }
-                let uris: Vec<String> = plan.tracks.iter().map(|&i| found[i].uri.clone()).collect();
-                let cmd = match plan.action {
-                    Action::Play if !uris.is_empty() => Cmd::Play(uris),
-                    Action::Queue if !uris.is_empty() => Cmd::Queue(uris),
-                    Action::Pause => Cmd::Pause,
-                    Action::Resume => Cmd::Resume,
-                    Action::Skip => Cmd::Skip,
-                    _ => return Ok(text),
-                };
-                (cmd, text)
             }
         };
         self.player.send(cmd).await.ok().context("player stopped")?;

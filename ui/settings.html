@@ -32,7 +32,7 @@ input[type=checkbox]{width:18px;height:18px}
 <label><div>Even out loudness<small>Applies after restart</small></div><input type="checkbox" id="normalise"></label></section>
 <section><h2>Game mode</h2><label>When a game starts<select id="auto_game"><option value="">Default (keep music)</option><option value="music">Keep music, stop AI</option><option value="full">Stop everything</option><option value="off">Do nothing</option></select></label>
 <label><div>Game program<small>Name from Task Manager &gt; Details</small></div><input type="text" id="game_process" placeholder="VALORANT-Win64-Shipping.exe"></label></section>
-<section><h2>AI</h2><label><div>Ollama model<small>Pull it first with "ollama pull"</small></div><select id="model"></select></label>
+<section><h2>AI</h2><div class="box">Ollama<button id="openollama">Open Ollama</button></div><label><div>Ollama model<small>Pull it first with "ollama pull"</small></div><select id="model"></select></label>
 <label><div>Background mood tagging<small>Uses your GPU while songs are untagged</small></div><input type="checkbox" id="tagging"></label></section>
 <section><h2>General</h2><label>Start with Windows<input type="checkbox" id="startup"></label>
 <label><div>Show or hide shortcut<small id="hint">Leave empty to disable</small></div><input type="text" id="shortcut" placeholder="Alt+Shift+S" spellcheck="false"></label>
@@ -76,6 +76,7 @@ invoke('get_settings').then(({prefs,startup,version})=>{
 });
 invoke('get_shortcut').then(s=>{$('shortcut').value=s.shortcut;if(s.error)$('hint').textContent=s.error});
 $('shortcut').onchange=()=>invoke('set_shortcut',{shortcut:$('shortcut').value}).then(()=>$('hint').textContent='Saved').catch(e=>$('hint').textContent=e);
+$('openollama').onclick=e=>{const b=e.target;b.textContent='Opening...';invoke('open_ollama').then(()=>b.textContent='Ollama is open').catch(x=>b.textContent=String(x))};
 $('redo').onclick=()=>invoke('redo_setup');
 $('startup').onchange=e=>invoke('set_startup',{on:e.target.checked});
 $('bar').onclick=()=>invoke('restart');

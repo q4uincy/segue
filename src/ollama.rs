@@ -17,37 +17,27 @@ impl Ollama {
         Ok(Self { http, url, model })
     }
 
-    pub async fn plan(&self, prompt: &str, tracks: &[Track]) -> Result<Plan> {
-        let list: String = tracks
-            .iter()
-            .enumerate()
-            .map(|(i, t)| format!("{i}: {} - {} [{}] tags: {}\n", t.title, t.artist, t.album, t.tags))
-            .collect();
-        let schema = json!({
-            "type": "object",
+    /// The model only says what is wanted; the code picks the songs.
+    pub async fn intent(&self, prompt: &str) -> Result<Plan> {
+        let list = |items: &[&str]| json!({"type": "array", "maxItems": 2, "items": {"type": "string", "enum": items}});
+        let schema = json!({"type": "object",
+            "required": ["action", "moods", "genres", "artist", "title", "count"],
             "properties": {
                 "action": {"type": "string", "enum": ["play", "queue", "pause", "resume", "skip", "none"]},
-                "tracks": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": tracks.len().saturating_sub(1)}}
-            },
-            "required": ["action", "tracks"]
-        });
-        let body = json!({
-            "model": self.model,
-            "stream": false,
-            "format": schema,
-            "keep_alive": "15m",
-            "options": {"temperature": 0.2, "num_ctx": 4096, "num_predict": 300},
+                "moods": list(&MOODS), "genres": list(&GENRES),
+                "artist": {"type": "string"}, "title": {"type": "string"},
+                "count": {"type": "integer", "minimum": 1, "maximum": 50}
+            }});
+        self.chat(json!({
+            "model": self.model, "stream": false, "format": schema, "keep_alive": "15m",
+            "options": {"temperature": 0.0, "num_ctx": 4096, "num_predict": 200},
             "messages": [
-                {"role": "system", "content": "You are a DJ. Choose only from the numbered candidates, and only songs that fit the genre or mood asked for; fewer is better than a bad fit. Honor the requested count. For pause, resume, skip or none, tracks is []."},
-                {"role": "user", "content": format!("Candidates:\n{list}\nRequest: {prompt}")}
+                {"role": "system", "content": "Turn a music request into search filters. Read feelings and situations as moods: sad or heartbroken is melancholy; working, at work or studying is focus; tired or relaxing is chill; gym is workout. List the feeling first. genres only if asked for. artist and title only if the person names a specific artist or song, otherwise empty: words like work, home or night describe their situation, they are not titles. count is 10 unless stated."},
+                {"role": "user", "content": prompt}
             ]
-        });
-        let mut plan: Plan = self.chat(body).await?;
-        // The schema is not a guarantee: drop out-of-range and repeated picks.
-        let mut seen = std::collections::HashSet::new();
-        plan.tracks.retain(|&i| i < tracks.len() && seen.insert(i));
-        Ok(plan)
+        })).await
     }
+
 
     pub async fn running(&self) -> bool {
         self.http.get(format!("{}/api/version", self.url)).timeout(Duration::from_secs(1)).send().await.is_ok()
@@ -79,11 +69,19 @@ impl Ollama {
         Ok(())
     }
 
+    /// A fresh install is not on this process's PATH yet, so look in the install folder first.
+    pub fn exe() -> std::path::PathBuf {
+        std::env::var_os("LOCALAPPDATA")
+            .map(|d| std::path::PathBuf::from(d).join("Programs/Ollama/ollama.exe"))
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| "ollama".into())
+    }
+
     pub async fn start(&self) -> Result<()> {
         if self.running().await {
             return Ok(());
         }
-        let mut cmd = Command::new("ollama");
+        let mut cmd = Command::new(Self::exe());
         cmd.arg("serve").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW

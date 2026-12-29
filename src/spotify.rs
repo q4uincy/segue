@@ -1,6 +1,6 @@
 #[derive(Debug)]
 #[cfg_attr(not(feature = "spotify"), allow(dead_code))]
-pub enum Cmd { Play(Vec<String>), Queue(Vec<String>), Pause, Resume, Skip, Stop, Clear, Volume(u8), Status(tokio::sync::oneshot::Sender<State>), Prev, Jump(usize), Seek(u32) }
+pub enum Cmd { Play(Vec<String>), Queue(Vec<String>), Pause, Resume, Skip, Stop, Clear, Volume(u8), Status(tokio::sync::oneshot::Sender<State>), Prev, Jump(usize), Seek(u32), Info(String, tokio::sync::oneshot::Sender<String>) }
 
 #[derive(Debug, Default)]
 pub struct State { pub now: Option<String>, pub queue: Vec<String>, pub paused: bool, pub cover: Option<String>, pub position: u32 }
@@ -105,6 +105,24 @@ mod real {
         index.set_entries("Liked Songs", &tracks.iter().filter_map(|t| t.to_uri().ok()).collect::<Vec<_>>())?;
         progress(tracks.len(), tracks.len());
         Ok(())
+    }
+
+    /// Details and lyrics for one song, as JSON. Lyrics come from Spotify and may be missing.
+    async fn info(session: &Session, uri: &str) -> Result<String> {
+        let uri = SpotifyUri::from_uri(uri)?;
+        let meta = Meta::get(session, &uri).await?;
+        let SpotifyUri::Track { id } = &uri else { anyhow::bail!("not a track") };
+        let lyrics = session.spclient().get_lyrics(id).await.ok()
+            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+            .map(|json| json["lyrics"]["lines"].as_array().into_iter().flatten()
+                .filter_map(|l| l["words"].as_str()).collect::<Vec<_>>().join("\n"));
+        let artists: Vec<_> = meta.artists.iter()
+            .map(|a| serde_json::json!({ "name": a.name, "id": a.id.to_id().unwrap_or_default() })).collect();
+        Ok(serde_json::json!({
+            "id": uri.to_id()?, "title": meta.name, "album": meta.album.name, "year": meta.album.date.year(),
+            "artists": artists, "lyrics": lyrics,
+            "cover": meta.album.covers.first().and_then(|c| c.id.to_base16().ok()).map(|c| format!("https://i.scdn.co/image/{c}")),
+        }).to_string())
     }
 
     async fn liked(session: &Session) -> Result<Vec<SpotifyUri>> {
@@ -231,10 +249,19 @@ mod real {
                         },
                         Some(Cmd::Jump(i)) if i < queue.len() => {
                             history.extend(current.take().and_then(|u| u.to_uri().ok()));
-                            queue.drain(..i);
+                            if let Some(chosen) = queue.remove(i) { queue.push_front(chosen); }
                             true
                         }
                         Some(Cmd::Jump(_)) => false,
+                        Some(Cmd::Info(uri, reply)) => {
+                            let session = session.clone();
+                            tokio::spawn(async move {
+                                if let Ok(info) = info(&session, &uri).await {
+                                    let _ = reply.send(info);
+                                }
+                            });
+                            false
+                        }
                         Some(Cmd::Seek(ms)) => { player.seek(ms); clock = (ms, std::time::Instant::now()); false }
                         Some(Cmd::Queue(uris)) => { queue.extend(uris); current.is_none() }
                         Some(Cmd::Pause) => { player.pause(); paused = true; false }
