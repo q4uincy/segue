@@ -9,6 +9,7 @@ mod index;
 mod models;
 mod ollama;
 mod settings;
+mod search;
 mod smart;
 mod spotify;
 #[cfg(feature = "ui")]

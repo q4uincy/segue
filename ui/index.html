@@ -47,6 +47,7 @@ main{position:relative;animation:in .16s ease-out}main.open{animation:in2 .16s e
 .about{display:flex;gap:14px;padding:4px 16px}#s-actions{display:flex;flex-wrap:wrap;gap:6px;padding:0 16px}
 #s-actions button{width:auto;height:28px;border-radius:6px;padding:0 10px;background:var(--soft);color:var(--fg);font-size:12px}
 #s-lyrics{flex:1;overflow-y:auto;padding:8px 16px 16px;white-space:pre-wrap;font:14px/1.8 var(--font),system-ui;border-top:1px solid var(--line)}
+#hits{position:absolute;left:12px;right:12px;top:80px;z-index:4;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:4px;box-shadow:0 14px 30px #000a;animation:in .12s ease-out}#hits[hidden]{display:none}
 footer{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:0 12px;height:30px;border-top:1px solid var(--line);font-size:11px;color:var(--dim)}
 #status{display:flex;align-items:center;gap:6px;cursor:pointer}#status:hover{color:var(--fg)}
 #dot{width:6px;height:6px;border-radius:50%;background:#F59E0B;flex:none}#dot.ok{background:#1DB954}
@@ -55,6 +56,7 @@ footer{display:flex;justify-content:space-between;align-items:center;gap:8px;pad
 <div id="sheet"><div class="bar"><button id="back">‹ Back</button></div><div class="about"><div class="art" id="s-art"></div><div class="grow"><h1 id="s-title"></h1><div class="sub" id="s-meta"></div></div></div><div id="s-actions"></div><pre id="s-lyrics"></pre></div>
 <div class="bar" id="grip"><span>spoti-dj</span><button id="pin" title="Keep open">📌</button><button id="gear" title="Settings">⚙</button></div>
 <label class="search"><svg viewBox="0 0 16 16"><path d="M7 1.5a5.5 5.5 0 0 1 4.3 8.9l3.2 3.2-1 1-3.2-3.2A5.5 5.5 0 1 1 7 1.5Zm0 1.4a4.1 4.1 0 1 0 0 8.2 4.1 4.1 0 0 0 0-8.2Z"/></svg><input type="text" id="q" placeholder="Play or queue anything" autocomplete="off" spellcheck="false"><kbd id="mod" hidden></kbd></label>
+<div id="hits" hidden></div>
 <div class="hero"><div class="art" id="art"><svg viewBox="0 0 16 16"><path d="M6 3l8-1.5V11a2.25 2.25 0 1 1-1.4-2.1V4.3L7.4 5.3V12.500A2.25 2.25 0 1 1 6 10.400Z"/></svg></div>
 <div class="grow"><h1 class="clip" id="title">Nothing playing</h1><div class="sub clip" id="artist">Type above to start</div></div></div>
 <div class="time"><span id="at">0:00</span><input type="range" class="grow" id="seek" min="0" value="0" aria-label="Seek"><span id="len">0:00</span></div>
@@ -141,6 +143,14 @@ async function details(uri,index){
     $('s-lyrics').textContent=d.lyrics||'No lyrics for this song.';
   }catch(e){$('s-title').textContent=String(e)}
 }
+let hits=[],pick=-1,typed;
+function closeHits(){hits=[];pick=-1;clearTimeout(typed);$('hits').hidden=true}
+function drawHits(){$('hits').hidden=!hits.length;$('hits').replaceChildren(...hits.map((h,i)=>{
+  const row=el('div','row'+(i===pick?' sel':'')),text=el('div','grow');text.append(el('div','clip',h.title),el('div','sub clip',h.sub));row.append(text);
+  row.onclick=()=>choose(h);return row}))}
+function choose(h){closeHits();q.value='';send(h.play)}
+q.addEventListener('input',()=>{clearTimeout(typed);const text=q.value.trim();if(text.length<2)return closeHits();
+  typed=setTimeout(async()=>{const found=await invoke('ask',{input:'search '+text}).then(JSON.parse).catch(()=>[]);if(q.value.trim()===text){hits=found;pick=-1;drawHits()}},120)});
 $('back').onclick=()=>$('sheet').classList.remove('open');
 $('art').onclick=$('title').onclick=()=>state.now&&details(state.now.uri);
 $('seek').oninput=()=>{seeking=true;progress()};
@@ -148,6 +158,12 @@ $('seek').onchange=()=>{seeking=false;at=+$('seek').value;send('seek '+at)};
 $('vol').oninput=()=>{fill($('vol'));if(prefs){prefs.volume=+$('vol').value;invoke('save_settings',{prefs})}};
 addEventListener('contextmenu',e=>e.preventDefault());
 addEventListener('keydown',e=>{
+  if(hits.length){
+    if(e.key==='Escape'){closeHits();return}
+    if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();pick=e.key==='ArrowDown'?(pick+1)%hits.length:(pick<=0?hits.length-1:pick-1);drawHits();return}
+    if(e.key==='Enter'&&pick>=0){choose(hits[pick]);return}
+    if(e.key==='Enter')closeHits();
+  }
   const n=state.queue.length;
   if(e.key==='Escape'){if($('sheet').classList.contains('open'))$('back').click();else invoke('hide')}
   else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();q.select()}

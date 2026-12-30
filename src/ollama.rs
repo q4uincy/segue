@@ -3,7 +3,6 @@ use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{process::{Command, Stdio}, time::Duration};
 
-pub const GENRES: [&str; 20] = ["pop", "indie-pop", "indie-rock", "rock", "alternative", "hip-hop", "rnb", "phonk", "electronic", "lofi", "classical", "jazz", "metal", "folk", "bollywood", "pakistani", "punjabi", "k-pop", "latin", "soundtrack"];
 
 const MOODS: [&str; 8] = ["focus", "late-night", "workout", "chill", "energetic", "happy", "melancholy", "romantic"];
 
@@ -24,7 +23,8 @@ impl Ollama {
             "required": ["action", "moods", "genres", "artist", "title", "count"],
             "properties": {
                 "action": {"type": "string", "enum": ["play", "queue", "pause", "resume", "skip", "none"]},
-                "moods": list(&MOODS), "genres": list(&GENRES),
+                "moods": list(&MOODS),
+                "genres": {"type": "array", "maxItems": 2, "items": {"type": "string"}},
                 "artist": {"type": "string"}, "title": {"type": "string"},
                 "count": {"type": "integer", "minimum": 1, "maximum": 50}
             }});
@@ -32,7 +32,7 @@ impl Ollama {
             "model": self.model, "stream": false, "format": schema, "keep_alive": "15m",
             "options": {"temperature": 0.0, "num_ctx": 4096, "num_predict": 200},
             "messages": [
-                {"role": "system", "content": "Turn a music request into search filters. Read feelings and situations as moods: sad or heartbroken is melancholy; working, at work or studying is focus; tired or relaxing is chill; gym is workout. List the feeling first. genres only if asked for. artist and title only if the person names a specific artist or song, otherwise empty: words like work, home or night describe their situation, they are not titles. count is 10 unless stated."},
+                {"role": "system", "content": "Turn a music request into search filters. Read feelings and situations as moods: sad or heartbroken is melancholy; working, at work or studying is focus; tired or relaxing is chill; gym is workout. List the feeling first. genres only if asked for: any style the person names, however niche, spelled the usual way (hip hop rather than rap). If you do not recognise the words, leave every field empty. artist and title only if the person names a specific artist or song, otherwise empty: words like work, home or night describe their situation, they are not titles. count is 10 unless stated."},
                 {"role": "user", "content": prompt}
             ]
         })).await
@@ -99,10 +99,23 @@ impl Ollama {
         anyhow::bail!("Ollama did not start")
     }
 
+    /// Fallback when Spotify has no related artists: the model's own guess.
+    pub async fn similar(&self, artist: &str) -> Result<Vec<String>> {
+        #[derive(serde::Deserialize)]
+        struct Names { artists: Vec<String> }
+        let names: Names = self.chat(json!({
+            "model": self.model, "stream": false, "keep_alive": "15m",
+            "format": {"type": "object", "required": ["artists"], "properties": {"artists": {"type": "array", "maxItems": 12, "items": {"type": "string"}}}},
+            "options": {"temperature": 0.2, "num_ctx": 4096, "num_predict": 250},
+            "messages": [{"role": "user", "content": format!("Name up to 12 artists who sound like {artist}.")}]
+        })).await?;
+        Ok(names.artists)
+    }
+
     /// Returns (position in `tracks`, moods). Unanswered tracks are omitted.
     pub async fn tag(&self, tracks: &[Track]) -> Result<Vec<(usize, Vec<String>)>> {
         #[derive(serde::Deserialize)]
-        struct Item { id: usize, genre: String, moods: Vec<String> }
+        struct Item { id: usize, genres: Vec<String>, moods: Vec<String> }
         #[derive(serde::Deserialize)]
         struct Batch { items: Vec<Item> }
 
@@ -111,8 +124,8 @@ impl Ollama {
             .collect();
         let schema = json!({"type": "object", "required": ["items"], "properties": {"items": {
             "type": "array", "minItems": tracks.len(), "maxItems": tracks.len(),
-            "items": {"type": "object", "required": ["id", "genre", "moods"], "properties": {
-                "genre": {"type": "string", "enum": GENRES},
+            "items": {"type": "object", "required": ["id", "genres", "moods"], "properties": {
+                "genres": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "string"}},
                 "id": {"type": "integer"},
                 "moods": {"type": "array", "minItems": 1, "maxItems": 3,
                           "items": {"type": "string", "enum": MOODS}}
@@ -123,13 +136,17 @@ impl Ollama {
             "keep_alive": "15m",
             "options": {"temperature": 0.0, "num_ctx": 4096},
             "messages": [
-                {"role": "system", "content": "For every numbered song, give its one main genre and 1 to 3 moods. Use what you know about the artist; playlist names are hints."},
+                {"role": "system", "content": "For every numbered song, give 1 to 3 genres or styles, main one first, and 1 to 3 moods. Be specific where you know the artist (for example indie pop, shoegaze, uk drill, afrobeats, qawwali). Playlist names are hints."},
                 {"role": "user", "content": list}
             ]
         })).await?;
         Ok(batch.items.into_iter()
             .filter(|x| x.id < tracks.len())
-            .map(|mut x| { x.moods.retain(|m| MOODS.contains(&m.as_str())); x.moods.insert(0, x.genre); (x.id, x.moods) })
+            .map(|mut x| { x.moods.retain(|m| MOODS.contains(&m.as_str())); // One word per label: "uk drill" is stored as "uk-drill".
+                let mut labels: Vec<String> = x.genres.iter().map(|g| crate::smart::plain(g).trim().replace(' ', "-"))
+                    .filter(|g| !g.is_empty() && g.len() <= 30).collect();
+                labels.extend(x.moods);
+                (x.id, labels) })
             .filter(|(_, m)| !m.is_empty())
             .collect())
     }

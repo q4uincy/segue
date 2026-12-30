@@ -1,5 +1,5 @@
 //! Front-end-agnostic core: prompt -> SQLite + Ollama -> player.
-use crate::{index::Index, models::{Action, Plan}, ollama::Ollama, spotify::Cmd};
+use crate::{search::{self, Hit, Song}, index::Index, models::{Action, Plan}, ollama::Ollama, spotify::Cmd};
 use anyhow::{Context, Result};
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -48,7 +48,7 @@ pub fn spawn(index: Index, llm: Ollama, player: mpsc::Sender<Cmd>, busy: watch::
     tokio::spawn(async move {
         while let Some((input, reply)) = rx.recv().await {
             // The UI polls these; they must not interrupt the tagger.
-            if !matches!(input.trim(), "show queue" | "now playing" | "game status" | "snapshot") {
+            if !matches!(input.trim(), "show queue" | "now playing" | "game status" | "snapshot") && !input.starts_with("search ") {
                 busy.send_replace(true);
             }
             let out = dj.handle(input.trim()).await;
@@ -63,6 +63,112 @@ pub fn spawn(index: Index, llm: Ollama, player: mpsc::Sender<Cmd>, busy: watch::
 struct Dj { index: Index, llm: Ollama, player: mpsc::Sender<Cmd>, gaming: bool, music: bool }
 
 impl Dj {
+    async fn start_songs(&mut self, uris: Vec<String>, queue: bool) -> Result<()> {
+        let cmd = if queue { Cmd::Queue(uris) } else { Cmd::Play(uris) };
+        self.player.send(cmd).await.ok().context("player stopped")
+    }
+
+    /// One song, followed by more from the same artist so the music does not stop after it.
+    async fn start_song(&mut self, song: &Song, queue: bool) -> Result<String> {
+        let mut uris = vec![song.uri.clone()];
+        if !queue {
+            let artist = song.artist.split(", ").next().unwrap_or("");
+            uris.extend(self.index.by_name(artist, false, 10)?.into_iter().filter(|u| *u != song.uri));
+        }
+        self.start_songs(uris, queue).await?;
+        Ok(format!("{} {} by {}", if queue { "Queued" } else { "Playing" }, song.title, song.artist))
+    }
+
+    async fn like(&mut self, name: &str) -> Result<String> {
+        let songs = self.index.songs()?;
+        let known = search::find(&songs, &search::core(name), false).into_iter().next().map(|(_, hit)| match hit {
+            Hit::Artist(a) => a,
+            Hit::Song(i) => songs[i].artist.split(", ").next().unwrap_or("").to_string(),
+        });
+        let artist = known.clone().unwrap_or_else(|| name.to_string());
+        if let Some(seed) = match &known { Some(a) => self.index.by_name(a, false, 1)?.pop(), None => None } {
+            let (tx, rx) = oneshot::channel();
+            self.player.send(Cmd::Similar(seed, artist.clone(), tx)).await.ok().context("player stopped")?;
+            let found = tokio::time::timeout(std::time::Duration::from_secs(60), rx).await.ok().and_then(|r| r.ok()).unwrap_or_default();
+            if !found.is_empty() {
+                for t in &found {
+                    self.index.add_found(t)?;
+                }
+                let n = found.len();
+                self.start_songs(found.into_iter().map(|t| t.uri).collect(), false).await?;
+                return Ok(format!("Playing {n} songs from artists like {artist}"));
+            }
+        }
+        // Spotify gave nothing: ask the model, and keep only artists that are in the library.
+        let mut uris = Vec::new();
+        for similar in self.llm.similar(&artist).await? {
+            if search::words(&similar) != search::words(&artist) && similar.len() > 2 {
+                uris.extend(self.index.by_name(&similar, false, 3)?);
+            }
+        }
+        if uris.is_empty() {
+            return Ok(format!("Couldn't find artists like {artist}"));
+        }
+        self.start_songs(uris, false).await?;
+        Ok(format!("Playing your songs by artists like {artist}"))
+    }
+
+    /// Artist and song requests, answered without the model. `None` passes the request on.
+    async fn named(&mut self, input: &str) -> Result<Option<String>> {
+        if let Some(q) = input.strip_prefix("search ") {
+            let songs = self.index.songs()?;
+            let hits: Vec<_> = search::find(&songs, &search::core(q), true).into_iter().take(6).map(|(_, hit)| match hit {
+                Hit::Artist(a) => serde_json::json!({ "title": a, "sub": "Artist", "play": format!("playartist {a}") }),
+                Hit::Song(i) => serde_json::json!({ "title": songs[i].title, "sub": songs[i].artist, "play": format!("playuri {}", songs[i].uri) }),
+            }).collect();
+            return Ok(Some(serde_json::Value::from(hits).to_string()));
+        }
+        if let Some(artist) = input.strip_prefix("playartist ") {
+            self.start_songs(self.index.by_name(artist, false, 20)?, false).await?;
+            return Ok(Some(format!("Playing {artist}")));
+        }
+        if let Some(uri) = input.strip_prefix("playuri ") {
+            let song = self.index.songs()?.into_iter().find(|s| s.uri == uri).context("song not found")?;
+            return Ok(Some(self.start_song(&song, false).await?));
+        }
+
+        if let Some(name) = search::similar_to(input) {
+            return Ok(Some(self.like(&name).await?));
+        }
+
+        let core = search::core(input);
+        let said = search::words(input);
+        if core.is_empty() || core.len() > 6 || said.iter().any(|w| w == "playlist" || w == "liked") {
+            return Ok(None);
+        }
+        let songs = self.index.songs()?;
+        let hit = search::find(&songs, &core, false).into_iter().next();
+        let phrase = core.join(" ");
+        let vibe = crate::smart::pick(&self.index, &digits(input))?.is_some();
+        // A full name such as "love story" beats the mood hidden in it; a bare genre never becomes a title.
+        let by_name = hit.as_ref().is_some_and(|h| !vibe || (h.0 >= 99 && !crate::smart::is_vibe(&phrase)));
+        let queue = matches!(said.first().map(String::as_str), Some("queue" | "add"));
+        let count = said.iter().find_map(|w| w.parse::<usize>().ok());
+        match hit {
+            Some((_, Hit::Artist(a))) if by_name => {
+                let uris = self.index.by_name(&a, false, count.unwrap_or(20))?;
+                self.start_songs(uris, queue).await?;
+                Ok(Some(format!("{} {a}", if queue { "Queued" } else { "Playing" })))
+            }
+            Some((_, Hit::Song(i))) if by_name => Ok(Some(self.start_song(&songs[i], queue).await?)),
+            // Not a name: it may be a genre the model labelled songs with.
+            None if !vibe => {
+                let uris = self.index.by_vibe(&[phrase.as_str()], count.unwrap_or(20))?;
+                if uris.is_empty() {
+                    return Ok(None);
+                }
+                self.start_songs(uris, queue).await?;
+                Ok(Some(format!("{} {phrase}", if queue { "Queued" } else { "Playing" })))
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn find(&self, prompt: &str, plan: &Plan) -> Result<(Vec<String>, String)> {
         let count = plan.count.clamp(1, 50);
         // A title counts only when the request is essentially that title: "play work", not "I'm at work".
@@ -81,7 +187,10 @@ impl Dj {
         }
         let tags: Vec<String> = plan.genres.iter().chain(&plan.moods).map(|t| crate::smart::plain(t).trim().to_string()).collect();
         if tags.is_empty() {
-            return Ok((self.index.any(count)?, "a mix".into()));
+            // A mix only when nothing specific was asked for; never as a stand-in for something unknown.
+            let core = search::core(prompt);
+            let open = core.is_empty() || core.iter().any(|w| w == "something" || w == "anything");
+            return Ok(if open { (self.index.any(count)?, "a mix".into()) } else { (Vec::new(), core.join(" ")) });
         }
         let mut wanted: Vec<&str> = tags.iter().map(String::as_str).collect();
         let mut uris = self.index.by_vibe(&wanted, count)?;
@@ -180,6 +289,9 @@ impl Dj {
                 return Ok("Ollama is open".into());
             }
             _ => {}
+        }
+        if let Some(reply) = self.named(input).await? {
+            return Ok(reply);
         }
         // Playlists, genres and moods need no model, so they also work in game mode.
         if let Some(p) = crate::smart::pick(&self.index, &digits(input))? {

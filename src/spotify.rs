@@ -1,6 +1,7 @@
 #[derive(Debug)]
 #[cfg_attr(not(feature = "spotify"), allow(dead_code))]
-pub enum Cmd { Play(Vec<String>), Queue(Vec<String>), Pause, Resume, Skip, Stop, Clear, Volume(u8), Status(tokio::sync::oneshot::Sender<State>), Prev, Jump(usize), Seek(u32), Info(String, tokio::sync::oneshot::Sender<String>) }
+pub enum Cmd { Play(Vec<String>), Queue(Vec<String>), Pause, Resume, Skip, Stop, Clear, Volume(u8), Status(tokio::sync::oneshot::Sender<State>), Prev, Jump(usize), Seek(u32), Info(String, tokio::sync::oneshot::Sender<String>),
+    Similar(String, String, tokio::sync::oneshot::Sender<Vec<crate::models::Track>>) }
 
 #[derive(Debug, Default)]
 pub struct State { pub now: Option<String>, pub queue: Vec<String>, pub paused: bool, pub cover: Option<String>, pub position: u32 }
@@ -37,7 +38,7 @@ mod real {
     use anyhow::{Context, Result};
     use librespot::{
         core::{Session, SessionConfig, SpotifyUri, authentication::Credentials, cache::Cache},
-        metadata::{Metadata, Playlist, Track as Meta},
+        metadata::{Artist, Metadata, Playlist, Track as Meta},
         oauth::OAuthClientBuilder,
         playback::{audio_backend, config::{AudioFormat, Bitrate, PlayerConfig}, mixer::{Mixer, MixerConfig, softmixer::SoftMixer}, player::{Player, PlayerEvent}},
         protocol::playlist4_external::SelectedListContent,
@@ -123,6 +124,27 @@ mod real {
             "artists": artists, "lyrics": lyrics,
             "cover": meta.album.covers.first().and_then(|c| c.id.to_base16().ok()).map(|c| format!("https://i.scdn.co/image/{c}")),
         }).to_string())
+    }
+
+    /// Top songs of the artists Spotify relates to `name`, found through one of their songs.
+    async fn similar(session: &Session, seed: &str, name: &str) -> Result<Vec<Track>> {
+        let song = Meta::get(session, &SpotifyUri::from_uri(seed)?).await?;
+        let id = song.artists.iter().find(|a| a.name.eq_ignore_ascii_case(name)).or_else(|| song.artists.first())
+            .context("no artist")?.id.clone();
+        let country = session.country();
+        let mut found = Vec::new();
+        for related in Artist::get(session, &id).await?.related.iter().take(8) {
+            let Ok(artist) = Artist::get(session, &related.id).await else { continue };
+            for uri in artist.top_tracks.for_country(&country).iter().take(3) {
+                let Ok(m) = Meta::get(session, uri).await else { continue };
+                found.push(Track {
+                    uri: uri.to_uri()?, title: m.name,
+                    artist: m.artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "),
+                    album: m.album.name, duration_ms: m.duration.into(), tags: String::new(),
+                });
+            }
+        }
+        Ok(found)
     }
 
     async fn liked(session: &Session) -> Result<Vec<SpotifyUri>> {
@@ -258,6 +280,16 @@ mod real {
                             tokio::spawn(async move {
                                 if let Ok(info) = info(&session, &uri).await {
                                     let _ = reply.send(info);
+                                }
+                            });
+                            false
+                        }
+                        Some(Cmd::Similar(seed, name, reply)) => {
+                            let session = session.clone();
+                            tokio::spawn(async move {
+                                match similar(&session, &seed, &name).await {
+                                    Ok(tracks) => { let _ = reply.send(tracks); }
+                                    Err(e) => eprintln!("related artists: {e:#}"),
                                 }
                             });
                             false

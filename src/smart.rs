@@ -16,6 +16,11 @@ const VIBES: &[(&str, &str)] = &[
     ("late night", "late night"),
 ];
 
+/// True when the words are only a genre or mood.
+pub fn is_vibe(phrase: &str) -> bool {
+    VIBES.iter().any(|v| v.0 == phrase)
+}
+
 pub fn plain(s: &str) -> String {
     let words: Vec<String> = s.to_lowercase().split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty()).map(String::from).collect();
@@ -28,7 +33,7 @@ pub struct Pick { pub uris: Vec<String>, pub queue: bool, pub what: String }
 pub fn pick(index: &Index, prompt: &str) -> Result<Option<Pick>> {
     let said = plain(prompt);
     let queue = said.starts_with(" queue ") || said.starts_with(" add ");
-    if !queue && !said.starts_with(" play ") && !said.starts_with(" put ") {
+    if !queue && !said.starts_with(" play ") && !said.starts_with(" put ") && !is_vibe(said.trim()) {
         return Ok(None);
     }
     let count = said.split_whitespace().find_map(|w| w.parse::<usize>().ok());

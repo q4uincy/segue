@@ -163,6 +163,27 @@ fn drag(window: tauri::WebviewWindow, moved: State<'_, Moved>) {
     let _ = window.start_dragging();
 }
 
+#[tauri::command]
+fn ready(window: tauri::WebviewWindow) {
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+/// Makes the portable .exe show up in Windows search.
+fn start_menu_shortcut(dir: &std::path::Path) {
+    let (Ok(exe), Some(appdata)) = (std::env::current_exe(), std::env::var_os("APPDATA")) else { return };
+    let link = PathBuf::from(appdata).join("Microsoft/Windows/Start Menu/Programs/Segue.lnk");
+    let quote = |p: &std::path::Path| p.display().to_string().replace('\'', "''");
+    let script = format!(
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath='{}';$s.Arguments='--data-dir \"{}\"';$s.Save()",
+        quote(&link), quote(&exe), quote(dir));
+    let mut cmd = std::process::Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000);
+    let _ = cmd.spawn();
+}
+
 /// Fixed targets only: the page cannot open arbitrary programs.
 #[tauri::command]
 fn open_link(what: &str, dir: State<'_, Dir>) {
@@ -197,7 +218,8 @@ async fn settings_window(app: AppHandle) {
         return;
     }
     let built = WebviewWindowBuilder::new(&app, "settings", WebviewUrl::App("settings.html".into()))
-        .title("Segue Settings").inner_size(780.0, 560.0).min_inner_size(620.0, 440.0).center().build();
+        .title("Segue Settings").inner_size(780.0, 560.0).min_inner_size(620.0, 440.0).center()
+        .visible(false).background_color(tauri::window::Color(13, 15, 19, 255)).build();
     if let Err(e) = built {
         eprintln!("settings window: {e}");
     }
@@ -295,7 +317,7 @@ pub fn run(dj: DjHandle, dir: PathBuf) -> Result<()> {
         .manage(Pinned(Default::default()))
         .manage(Moved(Default::default()))
         .manage(Anchor(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![ask, hide, get_settings, save_settings, open_link, set_startup, restart, settings_window, hotkey::get_shortcut, hotkey::set_shortcut, fetch_ollama_models, redo_setup, open_ollama, ollama_installed, install_requirements, drives, open_spotify, pin, drag])
+        .invoke_handler(tauri::generate_handler![ask, hide, get_settings, save_settings, open_link, set_startup, restart, settings_window, hotkey::get_shortcut, hotkey::set_shortcut, fetch_ollama_models, redo_setup, open_ollama, ollama_installed, install_requirements, drives, open_spotify, pin, drag, ready])
         .on_window_event(|window, event| match event {
             WindowEvent::Focused(false) if window.label() == "main" => {
                 let window = window.clone();
@@ -364,6 +386,10 @@ pub fn run(dj: DjHandle, dir: PathBuf) -> Result<()> {
             tray.build(app)?;
 
             hotkey::init(app.handle());
+            // Rewritten on every launch, so it follows a moved or renamed .exe.
+            if cfg!(windows) {
+                start_menu_shortcut(&app.state::<Dir>().0);
+            }
             let (handle, mut progress) = (app.handle().clone(), crate::index::PROGRESS.subscribe());
             tauri::async_runtime::spawn(async move {
                 loop {

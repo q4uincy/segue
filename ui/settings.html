@@ -20,6 +20,7 @@ input[type=range],input[type=checkbox]{accent-color:var(--a)}input[type=range]{w
 input[type=checkbox]{width:18px;height:18px}
 #themes{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:14px 0}#themes button{height:52px;border-width:2px}#themes .sel{border-color:var(--a)}
 #bar{position:fixed;right:20px;bottom:20px;transform:translateY(90px);transition:transform .35s;background:var(--a);color:var(--on)}#bar.on{transform:none}
+body{animation:open .22s cubic-bezier(.2,.8,.2,1)}@keyframes open{from{opacity:0;transform:scale(.97)}}
 @keyframes in{from{opacity:0;transform:translateY(12px)}}
 </style>
 <nav><div id="pill"></div><button>Appearance</button><button>Playback</button><button>Game mode</button><button>AI</button><button>General</button><button>About &amp; contact</button></nav>
@@ -47,6 +48,7 @@ input[type=checkbox]{width:18px;height:18px}
 <script src="theme.js"></script>
 <script>
 const {invoke}=window.__TAURI__.core,$=id=>document.getElementById(id);
+applyLook();setTimeout(()=>invoke('ready'),50);
 const tabs=[...document.querySelectorAll('nav button')],pages=[...document.querySelectorAll('section')];
 function show(n){$('pill').style.transform=`translateY(${n*42}px)`;pages.forEach((p,i)=>p.classList.toggle('on',i===n))}
 tabs.forEach((t,i)=>t.onclick=()=>show(i));show(0);

@@ -33,10 +33,11 @@ impl Index {
                  ALTER TABLE tracks ADD COLUMN tagged INTEGER NOT NULL DEFAULT 0;
                  COMMIT;")?;
         }
-        db.execute_batch("CREATE TABLE IF NOT EXISTS entries(playlist TEXT, pos INTEGER, uri TEXT)")?;
-        // Version 1 adds genres, so earlier mood-only tags are redone once.
-        if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 1 {
-            db.execute_batch("UPDATE tracks SET tagged=0; PRAGMA user_version=1;")?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS entries(playlist TEXT, pos INTEGER, uri TEXT);
+             CREATE TABLE IF NOT EXISTS found(uri TEXT PRIMARY KEY, title TEXT, artist TEXT, duration_ms INTEGER)")?;
+        // Version 2 lets the model name genres freely, so everything is tagged again once.
+        if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 2 {
+            db.execute_batch("UPDATE tracks SET tagged=0; PRAGMA user_version=2;")?;
         }
         Ok(Self(db))
     }
@@ -74,7 +75,8 @@ impl Index {
 
     /// (title, artist, duration in ms, first mood)
     pub fn row(&self, uri: &str) -> serde_json::Value {
-        self.0.query_row("SELECT title, artist, duration_ms, moods FROM tracks WHERE uri=?1", [uri], |r| {
+        self.0.query_row("SELECT title, artist, duration_ms, moods FROM tracks WHERE uri=?1
+             UNION ALL SELECT title, artist, duration_ms, '' FROM found WHERE uri=?1 LIMIT 1", [uri], |r| {
             Ok(serde_json::json!({ "title": r.get::<_, String>(0)?, "artist": r.get::<_, String>(1)?,
                 "ms": r.get::<_, i64>(2)?, "mood": r.get::<_, String>(3)?.split_whitespace().next().unwrap_or("") }))
         }).unwrap_or_else(|_| serde_json::json!({ "title": uri, "artist": "", "ms": 0, "mood": "" }))
@@ -85,7 +87,7 @@ impl Index {
     }
 
     pub fn label(&self, uri: &str) -> String {
-        self.0.query_row("SELECT title || ' - ' || artist FROM tracks WHERE uri=?1", [uri], |r| r.get(0))
+        self.0.query_row("SELECT title || ' - ' || artist FROM tracks WHERE uri=?1 UNION ALL SELECT title || ' - ' || artist FROM found WHERE uri=?1 LIMIT 1", [uri], |r| r.get(0))
             .unwrap_or_else(|_| uri.to_string())
     }
 
@@ -144,8 +146,21 @@ impl Index {
             let own = if moods.is_empty() { genre.get(artist).map_or("", String::as_str) } else { moods };
             // Each tag separately, so "indie-pop" plus "chill" never joins into a false phrase.
             let labels: Vec<String> = own.split_whitespace().chain(tags.split(';')).map(crate::smart::plain).collect();
-            wanted.iter().all(|w| labels.iter().any(|l| l.contains(&format!(" {w} "))))
+            // "drill" matches "uk drill"; "lofi" matches "lo-fi"; "rap" does not match "trap".
+            let squash = |s: &str| s.replace(' ', "");
+            wanted.iter().all(|w| labels.iter().any(|l| l.contains(&format!(" {w} ")) || squash(l) == squash(w)))
         }).take(limit).map(|x| x.0.clone()).collect())
+    }
+
+    pub fn add_found(&self, t: &Track) -> Result<()> {
+        self.0.execute("INSERT OR REPLACE INTO found VALUES(?1,?2,?3,?4)", params![t.uri, t.title, t.artist, t.duration_ms])?;
+        Ok(())
+    }
+
+    pub fn songs(&self) -> Result<Vec<crate::search::Song>> {
+        let mut stmt = self.0.prepare("SELECT uri, title, artist FROM tracks")?;
+        let rows = stmt.query_map([], |r| Ok(crate::search::Song { uri: r.get(0)?, title: r.get(1)?, artist: r.get(2)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Songs by an artist, or with exactly this title when `title` is set.
@@ -200,5 +215,25 @@ pub async fn tag_worker(index: Index, llm: Ollama, mut busy: watch::Receiver<boo
             Err(e) => { eprintln!("tagger: {e:#}"); 60 }
         };
         tokio::time::sleep(Duration::from_secs(pause)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_genres_the_code_never_listed() {
+        let index = Index::open(std::path::Path::new(":memory:")).unwrap();
+        for (uri, labels) in [("1", "uk-drill energetic"), ("2", "trap"), ("3", "shoegaze melancholy"), ("4", "lo-fi chill"), ("5", "indie-pop")] {
+            let t = Track { uri: uri.into(), title: "t".into(), artist: uri.into(), album: "a".into(), duration_ms: 1, tags: String::new() };
+            index.upsert(&t).unwrap();
+            index.set_moods(uri, &labels.split(' ').map(String::from).collect::<Vec<_>>()).unwrap();
+        }
+        let find = |w: &str| { let mut v = index.by_vibe(&[w], 10).unwrap(); v.sort(); v.join(",") };
+        for (asked, want) in [("drill", "1"), ("uk drill", "1"), ("trap", "2"), ("rap", ""), ("shoegaze", "3"),
+            ("lofi", "4"), ("pop", "5"), ("indie pop", "5"), ("afrobeats", "")] {
+            assert_eq!(find(asked), want, "asked: {asked}");
+        }
     }
 }
