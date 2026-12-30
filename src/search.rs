@@ -34,7 +34,7 @@ pub fn core(request: &str) -> Vec<String> {
 /// The name in "artists like X", "songs similar to X" and the like.
 pub fn similar_to(request: &str) -> Option<String> {
     let said = format!(" {} ", words(request).join(" "));
-    let rest = [" artists like ", " songs like ", " music like ", " something like ", " stuff like ", " similar to "]
+    let rest = [" artists like ", " artist like ", " songs like ", " song like ", " music like ", " something like ", " stuff like ", " similar to "]
         .iter().find_map(|p| said.split_once(p).map(|x| x.1))?;
     let name = core(rest).join(" ");
     (!name.is_empty()).then_some(name)
@@ -149,6 +149,7 @@ mod tests {
     fn reads_similar_requests() {
         assert_eq!(similar_to("play artists like Deftones pls"), Some("deftones".into()));
         assert_eq!(similar_to("something similar to the weeknd"), Some("the weeknd".into()));
+        assert_eq!(similar_to("artist like deftones"), Some("deftones".into()));
         assert_eq!(similar_to("play indie pop"), None);
     }
 

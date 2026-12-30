@@ -317,7 +317,7 @@ pub fn run(dj: DjHandle, dir: PathBuf) -> Result<()> {
         .manage(Pinned(Default::default()))
         .manage(Moved(Default::default()))
         .manage(Anchor(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![ask, hide, get_settings, save_settings, open_link, set_startup, restart, settings_window, hotkey::get_shortcut, hotkey::set_shortcut, fetch_ollama_models, redo_setup, open_ollama, ollama_installed, install_requirements, drives, open_spotify, pin, drag, ready])
+        .invoke_handler(tauri::generate_handler![ask, hide, get_settings, save_settings, open_link, set_startup, restart, settings_window, hotkey::get_shortcut, hotkey::set_shortcut, fetch_ollama_models, redo_setup, open_ollama, ollama_installed, install_requirements, drives, open_spotify, pin, drag, ready, crate::updater::check_update, crate::updater::install_update])
         .on_window_event(|window, event| match event {
             WindowEvent::Focused(false) if window.label() == "main" => {
                 let window = window.clone();

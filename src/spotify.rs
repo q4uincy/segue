@@ -217,6 +217,7 @@ mod real {
         });
         let mut events = player.get_player_event_channel();
         let (tx, mut rx) = mpsc::channel::<Cmd>(16);
+        let taste = Index::open(&dir.join("library.db"))?;
         tokio::spawn(async move {
             let mut queue: VecDeque<String> = VecDeque::new();
             let mut current: Option<SpotifyUri> = None;
@@ -298,14 +299,21 @@ mod real {
                         Some(Cmd::Queue(uris)) => { queue.extend(uris); current.is_none() }
                         Some(Cmd::Pause) => { player.pause(); paused = true; false }
                         Some(Cmd::Resume) => { player.play(); paused = false; false }
-                        Some(Cmd::Skip) => { history.extend(current.as_ref().and_then(|u| u.to_uri().ok())); player.stop(); true }
+                        Some(Cmd::Skip) => {
+                            // Skipped in the first half minute means "not this one".
+                            let early = clock.0 + if paused { 0 } else { clock.1.elapsed().as_millis() as u32 } < 30_000;
+                            if let Some(uri) = current.as_ref().and_then(|u| u.to_uri().ok()) { let _ = taste.record(&uri, !early); }
+                            history.extend(current.as_ref().and_then(|u| u.to_uri().ok())); player.stop(); true }
                         Some(Cmd::Stop) => { queue.clear(); current = None; player.stop(); false }
                     },
                     Some(ev) = events.recv() => match ev {
                         // Ignore late events for a track that was already replaced.
                         PlayerEvent::EndOfTrack { track_id, .. } => {
                             let done = current.as_ref() == Some(&track_id);
-                            if done { history.extend(track_id.to_uri().ok()); }
+                            if done {
+                                history.extend(track_id.to_uri().ok());
+                                if let Ok(uri) = track_id.to_uri() { let _ = taste.record(&uri, true); }
+                            }
                             done
                         }
                         PlayerEvent::Unavailable { track_id, .. } => {

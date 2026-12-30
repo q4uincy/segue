@@ -4128,7 +4128,7 @@ dependencies = [
 
 [[package]]
 name = "segue"
-version = "0.25.0"
+version = "0.30.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -4138,6 +4138,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-global-shortcut",

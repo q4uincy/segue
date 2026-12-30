@@ -14,6 +14,8 @@ mod smart;
 mod spotify;
 #[cfg(feature = "ui")]
 mod ui;
+#[cfg(feature = "ui")]
+mod updater;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};

@@ -44,7 +44,7 @@ impl DjHandle {
 pub fn spawn(index: Index, llm: Ollama, player: mpsc::Sender<Cmd>, busy: watch::Sender<bool>) -> DjHandle {
     let (tx, mut rx) = mpsc::channel::<(String, Reply)>(8);
     let direct = player.clone();
-    let mut dj = Dj { index, llm, player, gaming: false, music: false };
+    let mut dj = Dj { index, llm, player, gaming: false, music: false, cache: None };
     tokio::spawn(async move {
         while let Some((input, reply)) = rx.recv().await {
             // The UI polls these; they must not interrupt the tagger.
@@ -60,7 +60,7 @@ pub fn spawn(index: Index, llm: Ollama, player: mpsc::Sender<Cmd>, busy: watch::
     DjHandle(tx, direct)
 }
 
-struct Dj { index: Index, llm: Ollama, player: mpsc::Sender<Cmd>, gaming: bool, music: bool }
+struct Dj { index: Index, llm: Ollama, player: mpsc::Sender<Cmd>, gaming: bool, music: bool, cache: Option<(std::time::Instant, Vec<Song>)> }
 
 impl Dj {
     async fn start_songs(&mut self, uris: Vec<String>, queue: bool) -> Result<()> {
@@ -116,11 +116,18 @@ impl Dj {
     /// Artist and song requests, answered without the model. `None` passes the request on.
     async fn named(&mut self, input: &str) -> Result<Option<String>> {
         if let Some(q) = input.strip_prefix("search ") {
-            let songs = self.index.songs()?;
-            let hits: Vec<_> = search::find(&songs, &search::core(q), true).into_iter().take(6).map(|(_, hit)| match hit {
+            if self.cache.as_ref().is_none_or(|c| c.0.elapsed().as_secs() > 60) {
+                self.cache = Some((std::time::Instant::now(), self.index.songs()?));
+            }
+            let songs = self.cache.as_ref().map(|c| c.1.as_slice()).unwrap_or_default();
+            let mut hits: Vec<_> = search::find(songs, &search::core(q), true).into_iter().take(6).map(|(_, hit)| match hit {
                 Hit::Artist(a) => serde_json::json!({ "title": a, "sub": "Artist", "play": format!("playartist {a}") }),
                 Hit::Song(i) => serde_json::json!({ "title": songs[i].title, "sub": songs[i].artist, "play": format!("playuri {}", songs[i].uri) }),
             }).collect();
+            let artist = hits.iter().find(|h| h["sub"] == "Artist").and_then(|h| h["title"].as_str()).map(String::from);
+            if let Some(a) = artist {
+                hits.push(serde_json::json!({ "title": format!("Artists like {a}"), "sub": "Discover", "play": format!("artists like {a}") }));
+            }
             return Ok(Some(serde_json::Value::from(hits).to_string()));
         }
         if let Some(artist) = input.strip_prefix("playartist ") {
@@ -255,6 +262,10 @@ impl Dj {
                 }
                 return Ok(text);
             }
+            "forget history" => {
+                self.index.forget()?;
+                return Ok("Listening history cleared".into());
+            }
             "clear queue" => {
                 self.player.send(Cmd::Clear).await.ok().context("player stopped")?;
                 return Ok("queue cleared".into());
@@ -306,13 +317,13 @@ impl Dj {
         }
         match input {
             "pause" | "resume" | "skip" => {}
-            _ if self.gaming => return Ok("game mode is on; type `game off` first".into()),
             _ => {}
         }
         let (cmd, text) = match input {
             "pause" => (Cmd::Pause, "paused".to_string()),
             "resume" => (Cmd::Resume, "resumed".to_string()),
             "skip" => (Cmd::Skip, "skipped".to_string()),
+            _ if self.gaming => return Ok("AI is off in game mode. Song, artist, genre and playlist names still work.".into()),
             _ if !self.llm.running().await => return Ok("Ollama is closed. Open it?".into()),
             prompt => {
                 let started = std::time::Instant::now();

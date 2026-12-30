@@ -7,6 +7,10 @@ use rusqlite::{Connection, params};
 /// (tagged, total), published after every batch.
 pub static PROGRESS: std::sync::LazyLock<watch::Sender<(i64, i64)>> = std::sync::LazyLock::new(|| watch::Sender::new((0, 0)));
 
+/// Random, nudged up by finished plays and down by skips.
+const TASTE: &str = "LEFT JOIN history h USING(uri)
+    ORDER BY abs(random() % 100) + min(ifnull(h.plays,0),5)*15 - min(ifnull(h.skips,0),5)*25 DESC";
+
 pub struct Index(Connection);
 
 /// Lowercase words only, so punctuation does not block a name match.
@@ -34,6 +38,7 @@ impl Index {
                  COMMIT;")?;
         }
         db.execute_batch("CREATE TABLE IF NOT EXISTS entries(playlist TEXT, pos INTEGER, uri TEXT);
+             CREATE TABLE IF NOT EXISTS history(uri TEXT PRIMARY KEY, plays INTEGER NOT NULL DEFAULT 0, skips INTEGER NOT NULL DEFAULT 0);
              CREATE TABLE IF NOT EXISTS found(uri TEXT PRIMARY KEY, title TEXT, artist TEXT, duration_ms INTEGER)")?;
         // Version 2 lets the model name genres freely, so everything is tagged again once.
         if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 2 {
@@ -111,7 +116,7 @@ impl Index {
     }
 
     fn strings(&self, sql: &str, arg: &[&str]) -> Result<Vec<String>> {
-        let mut stmt = self.0.prepare(sql)?;
+        let mut stmt = self.0.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(arg), |r| r.get(0))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
@@ -132,7 +137,7 @@ impl Index {
 
     /// Random songs carrying every wanted tag. Titles never count: a song called "Pop" is not pop.
     pub fn by_vibe(&self, wanted: &[&str], limit: usize) -> Result<Vec<String>> {
-        let mut stmt = self.0.prepare("SELECT uri,artist,tags,moods FROM tracks ORDER BY random()")?;
+        let mut stmt = self.0.prepare(&format!("SELECT uri,artist,tags,moods FROM tracks {TASTE}"))?;
         let all = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         // An artist's genre carries over to their songs that are not tagged yet.
@@ -152,6 +157,19 @@ impl Index {
         }).take(limit).map(|x| x.0.clone()).collect())
     }
 
+    #[cfg(any(feature = "spotify", test))]
+    pub fn record(&self, uri: &str, finished: bool) -> Result<()> {
+        self.0.execute(
+            "INSERT INTO history VALUES(?1,?2,?3) ON CONFLICT(uri) DO UPDATE SET plays=plays+?2, skips=skips+?3",
+            params![uri, finished, !finished])?;
+        Ok(())
+    }
+
+    pub fn forget(&self) -> Result<()> {
+        self.0.execute("DELETE FROM history", [])?;
+        Ok(())
+    }
+
     pub fn add_found(&self, t: &Track) -> Result<()> {
         self.0.execute("INSERT OR REPLACE INTO found VALUES(?1,?2,?3,?4)", params![t.uri, t.title, t.artist, t.duration_ms])?;
         Ok(())
@@ -165,8 +183,8 @@ impl Index {
 
     /// Songs by an artist, or with exactly this title when `title` is set.
     pub fn by_name(&self, name: &str, title: bool, limit: usize) -> Result<Vec<String>> {
-        let sql = if title { "SELECT uri, title FROM tracks ORDER BY random()" } else { "SELECT uri, artist FROM tracks ORDER BY random()" };
-        let mut stmt = self.0.prepare(sql)?;
+        let sql = format!("SELECT uri, {} FROM tracks {TASTE}", if title { "title" } else { "artist" });
+        let mut stmt = self.0.prepare(&sql)?;
         let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let wanted = plain(name);
@@ -176,20 +194,26 @@ impl Index {
     }
 
     pub fn any(&self, limit: usize) -> Result<Vec<String>> {
-        self.strings(&format!("SELECT uri FROM tracks ORDER BY random() LIMIT {limit}"), &[])
+        self.strings(&format!("SELECT uri FROM tracks {TASTE} LIMIT {limit}"), &[])
     }
 }
 
 /// Tags in small batches while no live request is running; a new request aborts the batch.
 pub async fn tag_worker(index: Index, llm: Ollama, mut busy: watch::Receiver<bool>) {
+    tokio::time::sleep(Duration::from_secs(30)).await;
     loop {
         if busy.wait_for(|b| !*b).await.is_err() {
             return;
         }
+        if busy.has_changed().unwrap_or(false) {
+            busy.borrow_and_update();
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            continue;
+        }
         if let Ok(now) = index.progress() {
             PROGRESS.send_replace(now);
         }
-        let pause = match index.untagged(16) {
+        let pause = match index.untagged(8) {
             Ok(batch) if !batch.is_empty() => {
                 let result = tokio::select! {
                     r = llm.tag(&batch) => r,
@@ -206,7 +230,7 @@ pub async fn tag_worker(index: Index, llm: Ollama, mut busy: watch::Receiver<boo
                         if let Ok(now) = index.progress() {
                             PROGRESS.send_replace(now);
                         }
-                        1
+                        4
                     }
                     Err(e) => { eprintln!("tagger: {e:#}"); 60 }
                 }
@@ -221,6 +245,18 @@ pub async fn tag_worker(index: Index, llm: Ollama, mut busy: watch::Receiver<boo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skipped_songs_come_last() {
+        let index = Index::open(std::path::Path::new(":memory:")).unwrap();
+        for uri in ["a", "b"] {
+            let t = Track { uri: uri.into(), title: "t".into(), artist: "x".into(), album: "a".into(), duration_ms: 1, tags: String::new() };
+            index.upsert(&t).unwrap();
+        }
+        for _ in 0..5 { index.record("a", false).unwrap(); }
+        assert_eq!(index.any(2).unwrap(), ["b", "a"]);
+        index.forget().unwrap();
+    }
 
     #[test]
     fn matches_genres_the_code_never_listed() {
