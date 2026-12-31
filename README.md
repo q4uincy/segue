@@ -14,8 +14,8 @@ A tray DJ for your Spotify library that runs its AI on your own PC with [Ollama]
 
 ## Ask for
 
-- `play my liked playlist`, `olivia`, `shoegaze`, `artists like Deftones`
-- `I'm sad and at work, play me something`
+- `play my liked playlist`, , `shoegaze`, `artists like anything u like`
+- `I'm feeling like this and a song for that`
 - `now playing`, `show queue`, `clear queue`, `forget history`
 
 ## Features
