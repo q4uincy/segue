@@ -80,10 +80,10 @@ impl Index {
 
     /// (title, artist, duration in ms, first mood)
     pub fn row(&self, uri: &str) -> serde_json::Value {
-        self.0.query_row("SELECT title, artist, duration_ms, moods FROM tracks WHERE uri=?1
-             UNION ALL SELECT title, artist, duration_ms, '' FROM found WHERE uri=?1 LIMIT 1", [uri], |r| {
+        self.0.query_row("SELECT title, artist, duration_ms, moods, album FROM tracks WHERE uri=?1
+             UNION ALL SELECT title, artist, duration_ms, '', '' FROM found WHERE uri=?1 LIMIT 1", [uri], |r| {
             Ok(serde_json::json!({ "title": r.get::<_, String>(0)?, "artist": r.get::<_, String>(1)?,
-                "ms": r.get::<_, i64>(2)?, "mood": r.get::<_, String>(3)?.split_whitespace().next().unwrap_or("") }))
+                "ms": r.get::<_, i64>(2)?, "album": r.get::<_, String>(4)?, "mood": r.get::<_, String>(3)?.split_whitespace().next().unwrap_or("") }))
         }).unwrap_or_else(|_| serde_json::json!({ "title": uri, "artist": "", "ms": 0, "mood": "" }))
     }
 
@@ -163,6 +163,22 @@ impl Index {
             "INSERT INTO history VALUES(?1,?2,?3) ON CONFLICT(uri) DO UPDATE SET plays=plays+?2, skips=skips+?3",
             params![uri, finished, !finished])?;
         Ok(())
+    }
+
+    /// One of the least common genres that still has a few songs.
+    pub fn rare_genre(&self) -> Result<Option<String>> {
+        const MOODS: &str = " focus late-night workout chill energetic happy melancholy romantic ";
+        let mut count = std::collections::HashMap::<String, usize>::new();
+        for moods in self.strings("SELECT moods FROM tracks WHERE moods <> ''", &[])? {
+            for g in moods.split_whitespace().filter(|g| !MOODS.contains(&format!(" {g} "))) {
+                *count.entry(g.to_string()).or_default() += 1;
+            }
+        }
+        let mut rare: Vec<(usize, String)> = count.into_iter().filter(|x| x.1 >= 3).map(|(g, n)| (n, g)).collect();
+        rare.sort();
+        rare.truncate(5);
+        let pick = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.subsec_nanos() as usize);
+        Ok(rare.get(pick % rare.len().max(1)).map(|x| x.1.clone()))
     }
 
     pub fn forget(&self) -> Result<()> {

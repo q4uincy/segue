@@ -128,6 +128,9 @@ impl Dj {
             if let Some(a) = artist {
                 hits.push(serde_json::json!({ "title": format!("Artists like {a}"), "sub": "Discover", "play": format!("artists like {a}") }));
             }
+            if let Some(name) = search::similar_to(q) {
+                hits.insert(0, serde_json::json!({ "title": format!("Artists like {name}"), "sub": "Discover", "play": format!("artists like {name}") }));
+            }
             return Ok(Some(serde_json::Value::from(hits).to_string()));
         }
         if let Some(artist) = input.strip_prefix("playartist ") {
@@ -139,6 +142,15 @@ impl Dj {
             return Ok(Some(self.start_song(&song, false).await?));
         }
 
+        if search::wants_rare(input) {
+            let Some(genre) = self.index.rare_genre()? else {
+                return Ok(Some("Not enough songs tagged yet to find a rare genre".into()));
+            };
+            let name = genre.replace('-', " ");
+            let uris = self.index.by_vibe(&[name.as_str()], 15)?;
+            self.start_songs(uris, false).await?;
+            return Ok(Some(format!("Playing {name}, one of your rarest genres")));
+        }
         if let Some(name) = search::similar_to(input) {
             return Ok(Some(self.like(&name).await?));
         }

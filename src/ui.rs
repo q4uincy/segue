@@ -184,6 +184,24 @@ fn start_menu_shortcut(dir: &std::path::Path) {
     let _ = cmd.spawn();
 }
 
+/// Compact widget size, or the full flyout. The bottom edge stays where it was.
+#[tauri::command]
+fn mini(on: bool, window: tauri::WebviewWindow) {
+    let (Ok(before), Ok(pos), Ok(scale)) = (window.outer_size(), window.outer_position(), window.scale_factor()) else { return };
+    let height = ((if on { 270.0 } else { 500.0 }) * scale) as u32;
+    let _ = window.set_size(tauri::PhysicalSize::new(before.width, height));
+    let _ = window.set_position(PhysicalPosition::new(pos.x, pos.y + before.height as i32 - height as i32));
+}
+
+/// Back from Settings to the player.
+#[tauri::command]
+fn open_player(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("settings") {
+        let _ = w.hide();
+    }
+    show(&app, true);
+}
+
 /// Fixed targets only: the page cannot open arbitrary programs.
 #[tauri::command]
 fn open_link(what: &str, dir: State<'_, Dir>) {
@@ -250,7 +268,8 @@ fn show(app: &AppHandle, from_tray: bool) {
     let moved = app.state::<Moved>().0.load(std::sync::atomic::Ordering::Relaxed);
     if let Some(m) = under_cursor.filter(|_| !moved).or_else(|| w.primary_monitor().ok().flatten().filter(|_| !moved)) {
         let (area, scale) = (m.work_area(), m.scale_factor());
-        let (width, height, gap) = (360.0 * scale, 500.0 * scale, 8.0 * scale);
+        let tall = w.outer_size().ok().filter(|s| s.height > 100).map_or(500.0 * scale, |s| f64::from(s.height));
+        let (width, height, gap) = (360.0 * scale, tall, 8.0 * scale);
         let (left, top) = (area.position.x as f64, area.position.y as f64);
         let (right, bottom) = (left + area.size.width as f64, top + area.size.height as f64);
         // Without a click to go by (hotkey, menu) use the corner next to the tray.
@@ -317,7 +336,7 @@ pub fn run(dj: DjHandle, dir: PathBuf) -> Result<()> {
         .manage(Pinned(Default::default()))
         .manage(Moved(Default::default()))
         .manage(Anchor(Mutex::new(None)))
-        .invoke_handler(tauri::generate_handler![ask, hide, get_settings, save_settings, open_link, set_startup, restart, settings_window, hotkey::get_shortcut, hotkey::set_shortcut, fetch_ollama_models, redo_setup, open_ollama, ollama_installed, install_requirements, drives, open_spotify, pin, drag, ready, crate::updater::check_update, crate::updater::install_update])
+        .invoke_handler(tauri::generate_handler![ask, hide, get_settings, save_settings, open_link, set_startup, restart, settings_window, hotkey::get_shortcut, hotkey::set_shortcut, fetch_ollama_models, redo_setup, open_ollama, ollama_installed, install_requirements, drives, open_spotify, pin, drag, ready, mini, open_player, crate::updater::check_update, crate::updater::install_update])
         .on_window_event(|window, event| match event {
             WindowEvent::Focused(false) if window.label() == "main" => {
                 let window = window.clone();
@@ -347,7 +366,7 @@ pub fn run(dj: DjHandle, dir: PathBuf) -> Result<()> {
             let startup = CheckMenuItem::with_id(app, "startup", "Start with Windows", cfg!(windows),
                 reg(&["query", RUN_KEY, "/v", "Segue"]), None::<&str>)?;
             let menu = Menu::with_items(app, &[
-                &item("open", "Open Segue")?, &item("settings", "Settings")?, &line()?,
+                &item("open", "Open Segue")?, &item("settings", "Settings")?, &item("updates", "Check for updates")?, &line()?,
                 &item("pause", "Pause")?, &item("resume", "Resume")?, &item("skip", "Skip")?,
                 &item("clear queue", "Clear queue")?, &line()?,
                 &game, &startup, &line()?,
@@ -360,6 +379,7 @@ pub fn run(dj: DjHandle, dir: PathBuf) -> Result<()> {
                 .on_menu_event(move |app, event| match event.id().as_ref() {
                     "open" => show(app, true),
                     "quit" => app.exit(0),
+                    "updates" => { show(app, true); let _ = app.emit("check-updates", ()); }
                     "settings" => { tauri::async_runtime::spawn(settings_window(app.clone())); }
                     "startup" => autostart(&dir, startup.is_checked().unwrap_or(false)),
                     command => send(app, command),

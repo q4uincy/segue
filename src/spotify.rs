@@ -116,7 +116,8 @@ mod real {
         let lyrics = session.spclient().get_lyrics(id).await.ok()
             .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
             .map(|json| json["lyrics"]["lines"].as_array().into_iter().flatten()
-                .filter_map(|l| l["words"].as_str()).collect::<Vec<_>>().join("\n"));
+                .filter_map(|l| Some((l["startTimeMs"].as_str().and_then(|t| t.parse::<u32>().ok()).unwrap_or(0), l["words"].as_str()?.to_string())))
+                .collect::<Vec<_>>());
         let artists: Vec<_> = meta.artists.iter()
             .map(|a| serde_json::json!({ "name": a.name, "id": a.id.to_id().unwrap_or_default() })).collect();
         Ok(serde_json::json!({

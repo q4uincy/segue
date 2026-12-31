@@ -33,7 +33,8 @@ pub struct Pick { pub uris: Vec<String>, pub queue: bool, pub what: String }
 pub fn pick(index: &Index, prompt: &str) -> Result<Option<Pick>> {
     let said = plain(prompt);
     let queue = said.starts_with(" queue ") || said.starts_with(" add ");
-    if !queue && !said.starts_with(" play ") && !said.starts_with(" put ") && !is_vibe(said.trim()) {
+    if !queue && !said.starts_with(" play ") && !said.starts_with(" put ") && !is_vibe(said.trim())
+        && !said.contains(" playlist ") && !said.contains(" liked ") {
         return Ok(None);
     }
     let count = said.split_whitespace().find_map(|w| w.parse::<usize>().ok());

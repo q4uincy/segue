@@ -40,6 +40,13 @@ pub fn similar_to(request: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
+/// "a genre people barely listen to", "something I don't usually play".
+pub fn wants_rare(request: &str) -> bool {
+    let said = words(request).join(" ");
+    ["barely listen", "rarely listen", "rare genre", "underrated genre", "dont usually", "never listen", "barely heard",
+        "hardly listen", "nobody listens", "something different"].iter().any(|p| said.contains(p))
+}
+
 /// Edit distance, counting two swapped letters as one mistake.
 fn distance(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
@@ -151,6 +158,8 @@ mod tests {
         assert_eq!(similar_to("something similar to the weeknd"), Some("the weeknd".into()));
         assert_eq!(similar_to("artist like deftones"), Some("deftones".into()));
         assert_eq!(similar_to("play indie pop"), None);
+        assert!(wants_rare("give me a genre people barely listen to"));
+        assert!(!wants_rare("play barely breathing"));
     }
 
     #[test]

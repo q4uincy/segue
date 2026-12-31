@@ -90,7 +90,7 @@ impl Ollama {
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000); // CREATE_NO_WINDOW
         cmd.spawn().context("could not start `ollama serve`")?;
-        for _ in 0..20 {
+        for _ in 0..90 {
             tokio::time::sleep(Duration::from_millis(500)).await;
             if self.running().await {
                 return Ok(());

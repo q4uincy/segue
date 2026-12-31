@@ -23,7 +23,7 @@ input[type=checkbox]{width:18px;height:18px}
 body{animation:open .22s cubic-bezier(.2,.8,.2,1)}@keyframes open{from{opacity:0;transform:scale(.97)}}
 @keyframes in{from{opacity:0;transform:translateY(12px)}}
 </style>
-<nav><div id="pill"></div><button>Appearance</button><button>Playback</button><button>Game mode</button><button>AI</button><button>General</button><button>About &amp; contact</button></nav>
+<nav><div id="pill"></div><button>Appearance</button><button>Playback</button><button>Game mode</button><button>AI</button><button>General</button><button>About &amp; contact</button><div id="player" style="position:absolute;bottom:14px;left:10px;right:10px;padding:8px;text-align:center;border:1px solid var(--line);border-radius:10px;cursor:pointer">← Back to player</div></nav>
 <main>
 <section><h2>Appearance</h2><div id="themes"></div>
 <label>Font<select id="font"></select></label>
@@ -42,13 +42,14 @@ body{animation:open .22s cubic-bezier(.2,.8,.2,1)}@keyframes open{from{opacity:0
 <section><h2>About &amp; contact</h2><div class="box">Version<small id="version"></small></div>
 <div class="box">Report a bug or ask for a feature<button data-open="issue">Contact on GitHub</button></div>
 <div class="box">Source code<button data-open="repo">View</button></div>
-<div class="box">Updates<button data-open="releases">Releases</button></div></section>
+<div class="box">Updates<button id="check">Check for updates</button></div></section>
 </main>
 <button id="bar">Restart to apply</button>
 <script src="theme.js"></script>
 <script>
 const {invoke}=window.__TAURI__.core,$=id=>document.getElementById(id);
 applyLook();setTimeout(()=>invoke('ready'),50);
+$('player').onclick=()=>invoke('open_player');
 const tabs=[...document.querySelectorAll('nav button')],pages=[...document.querySelectorAll('section')];
 function show(n){$('pill').style.transform=`translateY(${n*42}px)`;pages.forEach((p,i)=>p.classList.toggle('on',i===n))}
 tabs.forEach((t,i)=>t.onclick=()=>show(i));show(0);
@@ -79,6 +80,10 @@ invoke('get_settings').then(({prefs,startup,version})=>{
 invoke('get_shortcut').then(s=>{$('shortcut').value=s.shortcut;if(s.error)$('hint').textContent=s.error});
 $('shortcut').onchange=()=>invoke('set_shortcut',{shortcut:$('shortcut').value}).then(()=>$('hint').textContent='Saved').catch(e=>$('hint').textContent=e);
 $('openollama').onclick=e=>{const b=e.target;b.textContent='Opening...';invoke('open_ollama').then(()=>b.textContent='Ollama is open').catch(x=>b.textContent=String(x))};
+$('check').onclick=async()=>{const b=$('check');b.textContent='Checking...';
+  try{const tag=await invoke('check_update');if(!tag){b.textContent='You have the latest version';return}
+    b.textContent='Install '+tag;b.onclick=()=>{b.textContent='Downloading...';invoke('install_update',{tag}).catch(x=>b.textContent=String(x))}}
+  catch(x){b.textContent=String(x)}};
 $('redo').onclick=()=>invoke('redo_setup');
 $('startup').onchange=e=>invoke('set_startup',{on:e.target.checked});
 $('bar').onclick=()=>invoke('restart');
