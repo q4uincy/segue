@@ -202,6 +202,10 @@ mod real {
         Ok(session)
     }
 
+    /// What was playing, so the next start can carry on from there.
+    #[derive(Default, serde::Serialize, serde::Deserialize)]
+    struct Saved { current: Option<String>, position: u32, queue: VecDeque<String>, history: Vec<String> }
+
     /// One task owns the player and the queue; the rest of the app only sends commands.
     pub fn start(mut session: Session, dir: std::path::PathBuf, prefs: &crate::settings::Settings) -> Result<mpsc::Sender<Cmd>> {
         let backend = audio_backend::find(None).context("no audio backend")?;
@@ -228,8 +232,27 @@ mod real {
             let mut clock = (0u32, std::time::Instant::now());
             // (uri, cover URL), filled in the background so status replies never wait.
             let art: Arc<Mutex<(String, Option<String>)>> = Arc::default();
+            let file = dir.join("session.json");
+            let before: Saved = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            queue = before.queue;
+            history = before.history;
+            if let Some(uri) = before.current.and_then(|u| SpotifyUri::from_uri(&u).ok()) {
+                // Loaded paused: nothing makes a sound until the person presses play.
+                player.load(uri.clone(), false, before.position);
+                current = Some(uri);
+                paused = true;
+                clock = (before.position, std::time::Instant::now());
+            }
+            let mut written = String::new();
             let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
             loop {
+                let position = clock.0 + if paused { 0 } else { clock.1.elapsed().as_millis() as u32 };
+                let saved = Saved { current: current.as_ref().and_then(|u| u.to_uri().ok()), position, queue: queue.clone(),
+                    history: history[history.len().saturating_sub(50)..].to_vec() };
+                if let Ok(json) = serde_json::to_string(&saved) && json != written {
+                    let _ = std::fs::write(&file, &json);
+                    written = json;
+                }
                 let mut dropped = session.is_invalid();
                 if dropped {
                     match reconnect(&dir).await {
@@ -339,7 +362,10 @@ mod real {
                     clock = (0, std::time::Instant::now());
                     current = std::iter::from_fn(|| queue.pop_front()).find_map(|u| SpotifyUri::from_uri(&u).ok());
                     match &current {
-                        Some(uri) => player.load(uri.clone(), true, 0),
+                        Some(uri) => {
+                            if let Ok(u) = uri.to_uri() { let _ = taste.played(&u); }
+                            player.load(uri.clone(), true, 0)
+                        }
                         None => player.stop(),
                     }
                 }

@@ -187,6 +187,11 @@ fn start_menu_shortcut(dir: &std::path::Path) {
 /// Compact widget size, or the full flyout. The bottom edge stays where it was.
 #[tauri::command]
 fn mini(on: bool, window: tauri::WebviewWindow) {
+    let mut config = Config::load();
+    if config.widget != on {
+        config.widget = on;
+        let _ = config.save();
+    }
     let (Ok(before), Ok(pos), Ok(scale)) = (window.outer_size(), window.outer_position(), window.scale_factor()) else { return };
     let height = ((if on { 270.0 } else { 500.0 }) * scale) as u32;
     let _ = window.set_size(tauri::PhysicalSize::new(before.width, height));
@@ -406,6 +411,10 @@ pub fn run(dj: DjHandle, dir: PathBuf) -> Result<()> {
             tray.build(app)?;
 
             hotkey::init(app.handle());
+            // Size it before it is first shown, so the widget never flashes full size.
+            if Config::load().widget && let Some(w) = app.get_webview_window("main") {
+                let _ = w.set_size(tauri::LogicalSize::new(360.0, 270.0));
+            }
             // Rewritten on every launch, so it follows a moved or renamed .exe.
             if cfg!(windows) {
                 start_menu_shortcut(&app.state::<Dir>().0);

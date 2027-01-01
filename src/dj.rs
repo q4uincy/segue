@@ -48,7 +48,7 @@ pub fn spawn(index: Index, llm: Ollama, player: mpsc::Sender<Cmd>, busy: watch::
     tokio::spawn(async move {
         while let Some((input, reply)) = rx.recv().await {
             // The UI polls these; they must not interrupt the tagger.
-            if !matches!(input.trim(), "show queue" | "now playing" | "game status" | "snapshot") && !input.starts_with("search ") {
+            if !matches!(input.trim(), "show queue" | "now playing" | "game status" | "snapshot" | "recent") && !input.starts_with("search ") {
                 busy.send_replace(true);
             }
             let out = dj.handle(input.trim()).await;
@@ -138,7 +138,11 @@ impl Dj {
             return Ok(Some(format!("Playing {artist}")));
         }
         if let Some(uri) = input.strip_prefix("playuri ") {
-            let song = self.index.songs()?.into_iter().find(|s| s.uri == uri).context("song not found")?;
+            let Some(song) = self.index.songs()?.into_iter().find(|s| s.uri == uri) else {
+                // A discovered song that is not in the library.
+                self.start_songs(vec![uri.to_string()], false).await?;
+                return Ok(Some("Playing".into()));
+            };
             return Ok(Some(self.start_song(&song, false).await?));
         }
 
@@ -273,6 +277,10 @@ impl Dj {
                     }
                 }
                 return Ok(text);
+            }
+            "recent" => {
+                let rows: Vec<_> = self.index.recent()?.iter().map(|u| self.row(u)).collect();
+                return Ok(serde_json::Value::from(rows).to_string());
             }
             "forget history" => {
                 self.index.forget()?;

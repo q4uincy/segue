@@ -13,7 +13,7 @@ button{cursor:pointer}button:disabled{opacity:.4;cursor:default}input[type=text]
 #done{margin-top:auto;background:#FAFAFA;color:#111113;font-weight:600}
 </style>
 <main>
-<header><h1>Set up spoti-dj</h1><button id="close">✕</button></header>
+<header><h1>Set up Segue</h1><button id="close">✕</button></header>
 <h2>1. SPOTIFY (PREMIUM)</h2>
 <label><input type="radio" name="id" id="builtin" checked>Use Built-in Client ID (Quick Start)</label>
 <label><input type="radio" name="id" id="personal">Use Personal Client ID</label>
@@ -21,7 +21,7 @@ button{cursor:pointer}button:disabled{opacity:.4;cursor:default}input[type=text]
 <button id="connect">Connect Spotify</button><div id="status"></div>
 <h2>2. LOCAL AI (OLLAMA)</h2>
 <div class="row"><select id="model"></select><button id="refresh">Refresh</button></div><button id="open" hidden>Open Ollama</button><label id="where" hidden>Install on drive <select id="drive"></select></label><button id="install" hidden>Yes, install</button><small id="hint"></small>
-<button id="done" disabled>Start Using spoti-dj</button>
+<button id="done" disabled>Start Using Segue</button>
 </main>
 <script>
 const {invoke,}=window.__TAURI__.core,{listen}=window.__TAURI__.event,$=id=>document.getElementById(id);

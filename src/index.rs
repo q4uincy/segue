@@ -39,6 +39,7 @@ impl Index {
         }
         db.execute_batch("CREATE TABLE IF NOT EXISTS entries(playlist TEXT, pos INTEGER, uri TEXT);
              CREATE TABLE IF NOT EXISTS history(uri TEXT PRIMARY KEY, plays INTEGER NOT NULL DEFAULT 0, skips INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE IF NOT EXISTS recent(uri TEXT PRIMARY KEY, seq INTEGER);
              CREATE TABLE IF NOT EXISTS found(uri TEXT PRIMARY KEY, title TEXT, artist TEXT, duration_ms INTEGER)")?;
         // Version 2 lets the model name genres freely, so everything is tagged again once.
         if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? < 2 {
@@ -181,8 +182,19 @@ impl Index {
         Ok(rare.get(pick % rare.len().max(1)).map(|x| x.1.clone()))
     }
 
+    #[cfg(any(feature = "spotify", test))]
+    pub fn played(&self, uri: &str) -> Result<()> {
+        self.0.execute("INSERT OR REPLACE INTO recent VALUES(?1, (SELECT ifnull(max(seq),0)+1 FROM recent))", [uri])?;
+        Ok(())
+    }
+
+    /// Newest first.
+    pub fn recent(&self) -> Result<Vec<String>> {
+        self.strings("SELECT uri FROM recent ORDER BY seq DESC LIMIT 30", &[])
+    }
+
     pub fn forget(&self) -> Result<()> {
-        self.0.execute("DELETE FROM history", [])?;
+        self.0.execute_batch("DELETE FROM history; DELETE FROM recent;")?;
         Ok(())
     }
 
@@ -271,7 +283,10 @@ mod tests {
         }
         for _ in 0..5 { index.record("a", false).unwrap(); }
         assert_eq!(index.any(2).unwrap(), ["b", "a"]);
+        for uri in ["a", "b", "a"] { index.played(uri).unwrap(); }
+        assert_eq!(index.recent().unwrap(), ["a", "b"]);
         index.forget().unwrap();
+        assert!(index.recent().unwrap().is_empty());
     }
 
     #[test]

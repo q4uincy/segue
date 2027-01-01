@@ -11,6 +11,8 @@ pub struct Config {
     /// Set when Ollama was installed to a chosen drive.
     pub ollama_dir: Option<String>,
     pub onboarding_complete: bool,
+    /// Last view used, so the window opens at the right size.
+    pub widget: bool,
     /// Empty disables it. Older files call this `shortcut`.
     #[serde(alias = "shortcut")]
     pub global_shortcut: String,
@@ -19,7 +21,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self { spotify_client_id: None, use_builtin_client_id: true, ollama_model: String::new(), ollama_dir: None,
-               onboarding_complete: false, global_shortcut: "Alt+Shift+S".into() }
+               onboarding_complete: false, widget: false, global_shortcut: "Alt+Shift+S".into() }
     }
 }
 

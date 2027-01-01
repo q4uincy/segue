@@ -65,13 +65,14 @@ main.out{opacity:0;transform:translateY(8px);transition:opacity .12s,transform .
 main.mini #wave{display:flex}main.mini.live #wave i{animation:eq .6s ease-in-out infinite alternate}
 main.mini .search,main.mini .head,main.mini #list,main.mini footer{display:none}main.mini .art{width:64px;height:64px}
 #s-lyrics div{color:var(--dim);cursor:pointer;transition:color .25s,transform .25s;transform-origin:left}#s-lyrics div.on{color:var(--fg);font-weight:600;transform:scale(1.04)}
+.tab{cursor:pointer;margin-right:14px;color:var(--dim);transition:color .1s}.tab.on{color:var(--fg)}main.mini .head{display:none}
 footer{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:0 12px;height:30px;border-top:1px solid var(--line);font-size:11px;color:var(--dim)}
 #status{display:flex;align-items:center;gap:6px;cursor:pointer}#status:hover{color:var(--fg)}
 #dot{width:6px;height:6px;border-radius:50%;background:#F59E0B;flex:none}#dot.ok{background:#1DB954}
 </style>
 <main>
 <div id="sheet"><div class="bar"><button id="back">‹ Back</button></div><div class="about"><div class="art" id="s-art"></div><div class="grow"><h1 id="s-title"></h1><div class="sub" id="s-meta"></div></div></div><div id="s-actions"></div><pre id="s-lyrics"></pre></div>
-<div class="bar" id="grip"><span>spoti-dj</span><button id="mini" title="Widget view"><svg viewBox="0 0 16 16"><path d="M2 3h12v10H2Zm1.4 1.4v7.2h9.2V4.4ZM8 8h3.5v2.5H8Z"/></svg></button><button id="pin" title="Keep open"><svg viewBox="0 0 16 16"><path d="M5 1.5h6v1.4l-1 .6v3.8l2.2 2.2v1.2H8.7V15h-1.4v-4.3H3.8V9.500L6 7.300V3.500l-1-.6Z"/></svg></button><button id="gear" title="Settings"><svg viewBox="0 0 16 16"><path d="M2 3.500h6.200a2 2 0 0 1 3.6 0H14v1.4h-2.200a2 2 0 0 1-3.6 0H2Zm0 7.600h2.200a2 2 0 0 1 3.6 0H14v1.4H7.800a2 2 0 0 1-3.6 0H2Z"/></svg></button></div>
+<div class="bar" id="grip"><span>Segue</span><button id="mini" title="Widget view"><svg viewBox="0 0 16 16"><path d="M2 3h12v10H2Zm1.4 1.4v7.2h9.2V4.4ZM8 8h3.5v2.5H8Z"/></svg></button><button id="pin" title="Keep open"><svg viewBox="0 0 16 16"><path d="M5 1.5h6v1.4l-1 .6v3.8l2.2 2.2v1.2H8.7V15h-1.4v-4.3H3.8V9.500L6 7.300V3.500l-1-.6Z"/></svg></button><button id="gear" title="Settings"><svg viewBox="0 0 16 16"><path d="M2 3.500h6.200a2 2 0 0 1 3.6 0H14v1.4h-2.200a2 2 0 0 1-3.6 0H2Zm0 7.600h2.200a2 2 0 0 1 3.6 0H14v1.4H7.800a2 2 0 0 1-3.6 0H2Z"/></svg></button></div>
 <label class="search"><svg viewBox="0 0 16 16"><path d="M7 1.5a5.5 5.5 0 0 1 4.3 8.9l3.2 3.2-1 1-3.2-3.2A5.5 5.5 0 1 1 7 1.5Zm0 1.4a4.1 4.1 0 1 0 0 8.2 4.1 4.1 0 0 0 0-8.2Z"/></svg><input type="text" id="q" placeholder="Play or queue anything" autocomplete="off" spellcheck="false"><kbd id="mod" hidden></kbd></label>
 <div id="hits" hidden></div>
 <div class="hero"><div class="art" id="art"><svg viewBox="0 0 16 16"><path d="M6 3l8-1.5V11a2.25 2.25 0 1 1-1.4-2.1V4.3L7.4 5.3V12.500A2.25 2.25 0 1 1 6 10.400Z"/></svg></div>
@@ -83,7 +84,7 @@ footer{display:flex;justify-content:space-between;align-items:center;gap:8px;pad
 <button id="play" aria-label="Play or pause"><svg viewBox="0 0 16 16"><path id="icon" d="M4.500 2.500 13.500 8l-9 5.500Z"/></svg></button>
 <button data-c="skip" aria-label="Next"><svg viewBox="0 0 16 16"><path d="M13 2.500h-1.600v4.700L3 2.500v11l8.400-4.700v4.700H13Z"/></svg></button></div>
 <div class="volume"><svg viewBox="0 0 16 16"><path d="M7.500 2.500v11L4 10.500H1.500v-5H4ZM10 5a4 4 0 0 1 0 6Z"/></svg><input type="range" id="vol" min="0" max="100" aria-label="Volume"><span id="pct" style="font-size:11px;width:30px;text-align:right"></span></div></div>
-<div class="head"><span>Up next</span><button data-c="clear queue">Clear</button></div>
+<div class="head"><span><b id="t-next" class="tab on">Up next</b><b id="t-recent" class="tab">Recent</b></span><button data-c="clear queue">Clear</button></div>
 <div id="list"></div>
 <div id="ask" hidden><span class="grow">Ollama is closed. Open it?</span><button id="yes">Yes</button><button id="no">No</button></div>
 <div id="ask2" class="banner" hidden><span class="grow" id="newver"></span><button id="update">Update</button></div>
@@ -111,20 +112,21 @@ function render(){
   const closed=state.online===false&&!state.gaming;
   $('model').textContent=note||(state.gaming?'Game mode':closed?'Ollama closed · Open':state.model||'');
   $('count').textContent=state.total?`${state.tagged}/${state.total} tagged`:'';
-  sel=Math.min(sel,queue.length-1);
+  const list=view==='recent'?recent:queue;
+  sel=Math.min(sel,list.length-1);
   // Rebuild only when the list changes, so polling never steals hover or scroll.
-  const key=JSON.stringify([queue,sel]);
+  const key=JSON.stringify([view,list,sel]);
   if(key===drawn)return;
   // Animate only when the songs change, not when the selection moves.
-  const songs=JSON.stringify(queue),fresh=songs!==shownSongs;shownSongs=songs;drawn=key;
-  $('list').replaceChildren(...queue.map((t,i)=>{
+  const songs=JSON.stringify([view,list]),fresh=songs!==shownSongs;shownSongs=songs;drawn=key;
+  $('list').replaceChildren(...list.map((t,i)=>{
     const row=el('div','row'+(i===sel?' sel':'')+(fresh?' fresh':'')),text=el('div','grow');
     row.style.animationDelay=Math.min(i,10)*25+'ms';
     text.append(el('div','clip',t.title),el('div','sub clip',t.artist));row.append(el('span','n',i+1),text);
     if(t.mood)row.append(el('span','tag',t.mood));
-    row.append(el('time','',t.ms?time(t.ms):''));row.onclick=()=>details(t.uri,i);return row;
+    row.append(el('time','',t.ms?time(t.ms):''));row.onclick=()=>view==='recent'?send('playuri '+t.uri):details(t.uri,i);return row;
   }));
-  if(!queue.length)$('list').append(el('div','empty','Nothing queued. Try “queue 5 chill songs”.'));
+  if(!list.length)$('list').append(el('div','empty',view==='recent'?'Songs you play will show up here.':'Nothing queued. Try “queue 5 chill songs”.'));
 }
 let shownSongs='',tinted='';
 // Average colour of the cover, used as a faint wash behind it.
@@ -141,7 +143,11 @@ function loading(on){
   document.querySelector('main').classList.toggle('busy',on);
   if(on){$('list').replaceChildren(...[0,1,2,3].map(()=>el('div','skel')));drawn=shownSongs=''}
 }
-async function refresh(){try{state=JSON.parse(await invoke('ask',{input:'snapshot'}));at=state.position||0}catch(e){note=String(e)}render()}
+let view='next',recent=[];
+for(const name of ['next','recent'])$('t-'+name).onclick=async()=>{view=name;sel=-1;
+  $('t-next').classList.toggle('on',name==='next');$('t-recent').classList.toggle('on',name==='recent');await refresh()};
+async function refresh(){
+  if(view==='recent')recent=await invoke('ask',{input:'recent'}).then(JSON.parse).catch(()=>[]);try{state=JSON.parse(await invoke('ask',{input:'snapshot'}));at=state.position||0}catch(e){note=String(e)}render()}
 function say(text){note=text;clearTimeout(timer);timer=setTimeout(()=>{note='';render()},4000)}
 window.__TAURI__.event.listen('tag-progress',({payload:[tagged,total]})=>{state.tagged=tagged;state.total=total;$('count').textContent=total?`${tagged}/${total} tagged`:''});
 const controls=['pause','resume','skip','prev'];
@@ -227,11 +233,11 @@ addEventListener('keydown',e=>{
     if(e.key==='Enter'&&pick>=0){choose(hits[pick]);return}
     if(e.key==='Enter')closeHits();
   }
-  const n=state.queue.length;
+  const n=(view==='recent'?recent:state.queue).length;
   if(e.key==='Escape'){if($('sheet').classList.contains('open'))$('back').click();else{const m=document.querySelector('main');m.classList.add('out');setTimeout(()=>invoke('hide'),120)}}
   else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();q.select()}
   else if((e.key==='ArrowDown'||e.key==='ArrowUp')&&n){e.preventDefault();sel=e.key==='ArrowDown'?(sel+1)%n:(sel<=0?n-1:sel-1);render();$('list').children[sel].scrollIntoView({block:'nearest'})}
-  else if(e.key==='Enter'){if(q.value.trim())send(q.value.trim());else if(sel>=0){send('jump '+sel);sel=-1}}
+  else if(e.key==='Enter'){if(q.value.trim())send(q.value.trim());else if(sel>=0){send(view==='recent'?'playuri '+recent[sel].uri:'jump '+sel);sel=-1}}
 });
 async function badge(){const {shortcut,error}=await invoke('get_shortcut'),k=$('mod');k.hidden=!shortcut;k.textContent=error?'shortcut in use':shortcut;k.title=error||'Show or hide Segue'}
 function summon(){const m=document.querySelector('main');m.classList.remove('out');m.classList.toggle('open');q.focus();q.select()}
