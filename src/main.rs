@@ -67,7 +67,7 @@ fn main() -> Result<()> {
     std::fs::create_dir_all(&cli.data_dir)?;
     let lock = std::fs::File::create(cli.data_dir.join("tray.lock"))?;
     // A restart from Settings overlaps the old process for a moment.
-    let locked = (0..20).any(|_| lock.try_lock().is_ok() || { std::thread::sleep(std::time::Duration::from_millis(150)); false });
+    let locked = (0..70).any(|_| lock.try_lock().is_ok() || { std::thread::sleep(std::time::Duration::from_millis(150)); false });
     if tray && !locked {
         println!("Segue is already running in the tray.");
         return Ok(());
